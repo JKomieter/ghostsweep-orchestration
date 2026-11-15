@@ -3,23 +3,9 @@ services:
     build: .
     env_file: .env
     restart: unless-stopped
-    expose:
-      - "8080"
-
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      # Set DOMAIN in .env (e.g. api.example.com). Use ":80" for plain HTTP on the bare IP.
-      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
-    command: caddy reverse-proxy --from ${DOMAIN} --to app:8080
-    volumes:
-      - caddy_data:/data
-    depends_on:
-      - app
-
-volumes:
-  caddy_data:
+    networks:
+      web:
+        aliases: [ghostsweep-orchestration]
+networks:
+  web:
+    external: true
