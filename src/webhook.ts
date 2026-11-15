@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import * as Sentry from "@sentry/node";
 import supabase from "./supabase.js";
@@ -87,6 +88,28 @@ function extractSelectors(
  */
 export function createWebhookRouter(): Router {
   const router = Router();
+
+  // Every webhook request must carry the shared secret configured in the
+  // Supabase webhook's HTTP headers. Fails closed if the secret is unset.
+  router.use((req, res, next) => {
+    const expected = process.env.WEBHOOK_SECRET;
+    if (!expected) {
+      console.error("[webhook] WEBHOOK_SECRET is not set; rejecting request.");
+      res.status(503).json({ error: "Webhook not configured." });
+      return;
+    }
+
+    const provided = req.header("x-webhook-secret") ?? "";
+    const a = createHash("sha256").update(provided).digest();
+    const b = createHash("sha256").update(expected).digest();
+    if (!timingSafeEqual(a, b)) {
+      console.warn(`[webhook] Rejected request with invalid secret from ${req.ip}`);
+      res.status(401).json({ error: "Unauthorized." });
+      return;
+    }
+
+    next();
+  });
 
   /**
    * POST /webhook/new-user
