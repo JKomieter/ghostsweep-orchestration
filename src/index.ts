@@ -27,10 +27,13 @@ const REPORT_URL_TTL_SECONDS = 15 * 60;
 /** Close teaser progress streams after this long, even if the scan never finishes. */
 const SSE_MAX_DURATION_MS = 15 * 60 * 1000;
 
-/** Client IP. Fly.io sets Fly-Client-IP and overwrites any client-supplied value. */
+/**
+ * Client IP, derived by Express from X-Forwarded-For. Correct only because
+ * `trust proxy` is set to exactly one hop (Caddy), so client-supplied
+ * forwarding headers can't spoof it.
+ */
 function clientIp(req: Request): string {
-  const flyIp = req.header("fly-client-ip");
-  return flyIp ?? req.ip ?? "unknown";
+  return req.ip ?? "unknown";
 }
 
 /**
@@ -121,6 +124,8 @@ async function sendReportEmail(userId: string, score: number): Promise<void> {
 
 // --- Express server + entry point ---
 const app = express();
+// Exactly one reverse proxy (Caddy) sits in front of the app.
+app.set("trust proxy", 1);
 app.use(express.json());
 
 // ── CORS: only allow requests from our frontend origins ──
