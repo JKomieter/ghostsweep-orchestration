@@ -180,7 +180,13 @@ function mapCategory(siteName: string, tags: string[]): string {
     return "Shopping & E-commerce";
   if (allTags.includes("finance") || allTags.includes("crypto") || allTags.includes("trading") || allTags.includes("banking") || name.includes("paypal") || name.includes("venmo") || name.includes("cashapp") || name.includes("coinbase") || name.includes("robinhood") || name.includes("stripe") || name.includes("revolut"))
     return "Financial & Payments";
-  if (allTags.includes("productivity") || allTags.includes("work") || allTags.includes("business") || allTags.includes("coding") || allTags.includes("tech") || name.includes("github") || name.includes("gitlab") || name.includes("slack") || name.includes("notion") || name.includes("trello") || name.includes("asana") || name.includes("jira") || name.includes("zoom") || name.includes("dropbox") || name.includes("figma"))
+  if (allTags.includes("dating") || name.includes("tinder") || name.includes("bumble") || name.includes("hinge") || name.includes("okcupid"))
+    return "Dating";
+  if (allTags.includes("education") || name.includes("duolingo") || name.includes("coursera") || name.includes("udemy") || name.includes("khanacademy"))
+    return "Education";
+  if (allTags.includes("coding") || allTags.includes("tech") || name.includes("github") || name.includes("gitlab") || name.includes("bitbucket") || name.includes("stackoverflow") || name.includes("npm"))
+    return "Developer & Tech";
+  if (allTags.includes("productivity") || allTags.includes("work") || allTags.includes("business") || name.includes("github") || name.includes("gitlab") || name.includes("slack") || name.includes("notion") || name.includes("trello") || name.includes("asana") || name.includes("jira") || name.includes("zoom") || name.includes("dropbox") || name.includes("figma"))
     return "Productivity & Work";
   if (allTags.includes("travel") || allTags.includes("transportation") || name.includes("airbnb") || name.includes("booking") || name.includes("uber") || name.includes("lyft") || name.includes("expedia") || name.includes("tripadvisor") || name.includes("kayak") || name.includes("flixbus"))
     return "Travel & Transportation";
@@ -237,7 +243,8 @@ export async function upsertDiscoveredServices(
 
   const { data: upsertedServices, error: svcErr } = await supabase
     .from("services")
-    .upsert(serviceRows, { onConflict: "domain", ignoreDuplicates: false })
+    // Only add services we don't know yet: existing names and categories are shared by every user
+    .upsert(serviceRows, { onConflict: "domain", ignoreDuplicates: true })
     .select("id, domain");
 
   if (svcErr) {
