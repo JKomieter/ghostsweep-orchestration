@@ -84,7 +84,7 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
  * Send a single consolidated report email for a user after all their selectors
  * have been scanned. Fetches fresh data so the email reflects the full run.
  */
-async function sendReportEmail(userId: string, score: number): Promise<void> {
+async function sendReportEmail(userId: string, score: number, scanKey: string): Promise<void> {
   const { data: authUser } = await supabase.auth.admin.getUserById(userId);
   const email = authUser?.user?.email;
   if (!email) return;
@@ -111,6 +111,7 @@ async function sendReportEmail(userId: string, score: number): Promise<void> {
 
   scheduleScanReportEmail({
     to: email,
+    userId,
     firstName,
     score: score ?? 0,
     totalProfiles: totalProfiles ?? 0,
@@ -119,7 +120,7 @@ async function sendReportEmail(userId: string, score: number): Promise<void> {
       siteName: p.site_name,
       category: categorizeSite(p.site_name),
     })),
-  });
+  }, scanKey);
 }
 
 // --- Express server + entry point ---
@@ -291,7 +292,7 @@ app.post("/scan/:userId", requireAuth, async (req, res) => {
       });
 
       // One consolidated report email, only if at least one selector worked
-      if (succeeded > 0) await sendReportEmail(userId, score);
+      if (succeeded > 0) await sendReportEmail(userId, score, scanId ?? `${userId}:${Date.now()}`);
     } catch (err) {
       Sentry.captureException(err, { extra: { userId, scanId } });
       console.error(`[scan] Fatal error for user ${userId}:`, err);
