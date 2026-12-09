@@ -1,7 +1,5 @@
-import { Resend } from "resend";
-import type { WeeklyReportData } from "./weekly-report.js";
-
-const resend = new Resend(process.env.RESEND_API_KEY);
+// Identity Shadow emails. Sent only through the email gate (./email-gate.ts).
+import { EMAIL_SETTINGS_URL, emailAllowed, sendEmail, unsubscribeLinks } from "./email-gate.js";
 
 // ── Light theme ─────────────────────────────────────────────────────
 
@@ -39,7 +37,7 @@ function esc(value: string): string {
  * Shared email shell: page background, white card, logo, signature and footer.
  * `color-scheme: light` asks clients not to auto-invert into dark mode.
  */
-function emailShell(opts: { title: string; body: string; footerNote: string; to: string }): string {
+function emailShell(opts: { title: string; body: string; footerNote: string; unsubscribeUrl: string | null }): string {
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -83,7 +81,9 @@ function emailShell(opts: { title: string; body: string; footerNote: string; to:
                 <p style="margin:0;font-size:12px;color:${C.faint};">
                   ${opts.footerNote}
                   <br>
-                  <a href="https://ghostsweep.com/unsubscribe?email=${encodeURIComponent(opts.to)}" style="color:${C.faint};text-decoration:underline;">Unsubscribe</a>
+                  ${opts.unsubscribeUrl
+                    ? `<a href="${esc(opts.unsubscribeUrl)}" style="color:${C.faint};text-decoration:underline;">Unsubscribe</a>`
+                    : `<a href="${EMAIL_SETTINGS_URL}" style="color:${C.faint};text-decoration:underline;">Email settings</a>`}
                 </p>
               </td>
             </tr>
@@ -177,6 +177,7 @@ function summaryRows(rows: Array<{ label: string; value: string }>): string {
  */
 export interface ScanReportEmailData {
   to: string;
+  userId: string;
   firstName: string;
   score: number;
   totalProfiles: number;
@@ -231,7 +232,7 @@ function getRiskLevel(score: number): { label: string; emoji: string; color: str
 /**
  * Build the scan report HTML email.
  */
-function buildScanReportHtml(data: ScanReportEmailData): string {
+function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl: string } | null): string {
   const risk = getRiskLevel(data.score);
 
   const body = [
@@ -283,38 +284,36 @@ function buildScanReportHtml(data: ScanReportEmailData): string {
                   </p>`
       )
     ),
-    ctaButton("https://ghostsweep.com/dashboard", "🛡️ SECURE MY IDENTITY — $7.99/MO"),
+    // The price pitch is marketing: only for users the gate would send marketing to
+    promo
+      ? ctaButton("https://ghostsweep.com/dashboard", "🛡️ SECURE MY IDENTITY — $7.99/MO")
+      : ctaButton("https://ghostsweep.com/dashboard", "SEE MY FULL REPORT"),
   ].join("");
 
   return emailShell({
     title: "Your Identity Discovery Report",
     body,
-    footerNote: "You're receiving this because you have a GhostSweep account.",
-    to: data.to,
+    footerNote: "You're receiving this because you ran an identity scan on GhostSweep.",
+    unsubscribeUrl: promo?.unsubscribeUrl ?? null,
   });
 }
 
 /**
- * Send the scan report email via Resend.
+ * Send the scan report (essential: the result of a scan the user started), through the email gate.
  */
-export async function sendScanReportEmail(data: ScanReportEmailData): Promise<void> {
-  const html = buildScanReportHtml(data);
-
-  console.log(`[email] Sending scan report to ${data.to}...`);
-
-  const { error } = await resend.emails.send({
-    from: "Joel from GhostSweep <support@ghostsweep.com>",
+export async function sendScanReportEmail(data: ScanReportEmailData, scanKey: string): Promise<void> {
+  const links = (await emailAllowed(data.userId, data.to, "marketing")) ? unsubscribeLinks({ userId: data.userId }) : null;
+  await sendEmail({
     to: data.to,
-    subject: `🔍 ${data.firstName}, your Identity Discovery Report is ready`,
-    html,
+    userId: data.userId,
+    category: "essential",
+    type: "identity-scan-report",
+    dedupeKey: `identity-scan-report:${scanKey}`,
+    content: () => ({
+      subject: `🔍 ${data.firstName}, your Identity Discovery Report is ready`,
+      html: buildScanReportHtml(data, links ? { unsubscribeUrl: links.pageUrl } : null),
+    }),
   });
-
-  if (error) {
-    console.error("[email] Failed to send:", error.message);
-    throw new Error(error.message);
-  }
-
-  console.log(`[email] ✅ Scan report sent to ${data.to}.`);
 }
 
 /**
@@ -322,175 +321,20 @@ export async function sendScanReportEmail(data: ScanReportEmailData): Promise<vo
  */
 export function scheduleScanReportEmail(
   data: ScanReportEmailData,
+  scanKey: string,
   delayMs = 2 * 60 * 1000
 ): void {
-  console.log(`[email] Scheduling scan report email to ${data.to} in ${delayMs / 1000}s...`);
-
   setTimeout(async () => {
     try {
-      await sendScanReportEmail(data);
+      await sendScanReportEmail(data, scanKey);
     } catch (err) {
-      console.error("[email] Scheduled send failed:", err);
+      console.error("[email] Scheduled scan report failed:", err);
     }
   }, delayMs);
 }
 
-// ── Weekly Public Profile Report Email (Maigret OSINT) ─────────────
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-/** Large number with a small caption, used in the stat row. */
-function statCell(value: string, label: string, sub: string, color: string): string {
-  return `<td width="33%" valign="top" style="padding:6px;">
-                      <div style="background:${C.panel};border:1px solid ${C.border};border-radius:10px;padding:16px;">
-                        <div style="font-size:26px;font-weight:700;color:${color};line-height:1.1;">${value}</div>
-                        <div style="font-size:13px;font-weight:600;color:${C.heading};margin-top:6px;">${label}</div>
-                        <div style="font-size:12px;color:${C.muted};margin-top:2px;">${sub}</div>
-                      </div>
-                    </td>`;
-}
-
-/** Plain-language next steps based on what Maigret found. */
-function buildActions(d: WeeklyReportData): string[] {
-  const actions: string[] = [];
-
-  if (d.newProfileCount > 0) {
-    actions.push("Open each new profile. If you don't use it any more, delete it or request removal.");
-    actions.push("If a profile isn't yours, someone may be using your username. Check it for impersonation.");
-  }
-  if (d.profiles.length > 0) {
-    actions.push("Remove personal details (full name, photo, location, birthday) from profiles you keep.");
-  }
-  if (d.usernames.length <= 1) {
-    actions.push("Add any old usernames you've used to your dashboard so we can scan those too.");
-  }
-  if (actions.length === 0) {
-    actions.push("Nothing to do this week. We'll keep watching for new profiles under your usernames.");
-  }
-  return actions.slice(0, 4);
-}
-
-function buildWeeklyReportHtml(d: WeeklyReportData): string {
-  const usernameList = d.usernames.map((u) => `<strong style="color:${C.heading};">${esc(u)}</strong>`).join(", ");
-  const searched = d.usernames.length > 0 ? ` for ${usernameList}` : "";
-
-  const intro =
-    d.newProfileCount > 0
-      ? `We searched 3,000+ websites${searched}. Since ${formatDate(d.since)} we found <strong style="color:${C.heading};">${d.newProfileCount} new public profile${d.newProfileCount !== 1 ? "s" : ""}</strong> linked to you.`
-      : `We searched 3,000+ websites${searched}. Good news: no new public profiles turned up since ${formatDate(d.since)}.`;
-
-  const statRow = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                  <tr>
-                    ${statCell(String(d.profiles.length), "Public profiles", "Found across all scans", C.heading)}
-                    ${statCell(String(d.newProfileCount), "New this week", d.newProfileCount > 0 ? "Review these first" : "No change", d.newProfileCount > 0 ? C.orange : C.green)}
-                    ${statCell(String(d.usernames.length), "Usernames scanned", "Across 3,000+ sites", C.heading)}
-                  </tr>
-                </table>`;
-
-  // Profile list — new first, each linking to the public page
-  const MAX_ROWS = 15;
-  const newTag = `<span style="display:inline-block;background:#ffedd5;color:${C.orange};font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;margin-left:6px;">NEW</span>`;
-  const profileRows = d.profiles
-    .slice(0, MAX_ROWS)
-    .map(
-      (p) => `
-                    <tr>
-                      <td style="padding:10px 12px;font-size:14px;color:${C.heading};border-bottom:1px solid ${C.border};">${esc(p.siteName)}${p.isNew ? newTag : ""}</td>
-                      <td style="padding:10px 12px;font-size:14px;border-bottom:1px solid ${C.border};text-align:right;"><a href="${esc(p.url)}" style="color:${C.accent};text-decoration:none;font-weight:600;">View →</a></td>
-                    </tr>`
-    )
-    .join("");
-  const moreProfiles = d.profiles.length - MAX_ROWS;
-  const th = (h: string, align = "left") =>
-    `<th style="padding:10px 12px;font-size:12px;font-weight:600;color:${C.muted};text-align:${align};text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid ${C.border};">${h}</th>`;
-  const profileSection =
-    d.profiles.length === 0
-      ? callout(C.green, `<strong style="color:${C.green};">No public profiles found.</strong> We didn't find your usernames on any of the sites we checked.`)
-      : `<div style="border:1px solid ${C.border};border-radius:10px;overflow:hidden;">
-                  <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-                    <tr style="background:${C.panel};">${th("Platform")}${th("Profile", "right")}</tr>
-                    ${profileRows}
-                  </table>
-                </div>${moreProfiles > 0 ? `<p style="margin:10px 0 0;font-size:13px;color:${C.muted};text-align:center;">+ ${moreProfiles} more in your dashboard</p>` : ""}`;
-
-  const actions = buildActions(d)
-    .map((a) => `<li style="margin:0 0 8px;">${esc(a)}</li>`)
-    .join("");
-
-  const isPaid = d.plan === "pro" || d.plan === "buster";
-
-  const body = [
-    headline("Your Weekly Public Profile Scan"),
-    `
-            <tr>
-              <td style="padding-bottom:24px;font-size:15px;line-height:1.6;">
-                <p style="margin:0 0 16px;">Hello <strong style="color:${C.heading};">${esc(d.firstName)}</strong>,</p>
-                <p style="margin:0;">${intro}</p>
-              </td>
-            </tr>`,
-    section(statRow),
-    section(sectionTitle("🔍 Where You're Visible Online") + profileSection),
-    section(
-      callout(
-        C.orange,
-        `<strong style="color:${C.orange};">Why this matters:</strong> Every public profile under your username is something a scammer can use to piece together who you are, and old accounts you've forgotten about are easy targets for takeover.`
-      )
-    ),
-    section(
-      callout(
-        C.accent,
-        `<strong style="color:${C.accent};">Recommended next steps</strong><ul style="margin:8px 0 0;padding-left:20px;color:${C.text};">${actions}</ul>`
-      )
-    ),
-    isPaid
-      ? ctaButton("https://ghostsweep.com/dashboard", "View My Full Report")
-      : ctaButton("https://ghostsweep.com/dashboard", "🛡️ CLEAN UP MY FOOTPRINT — $7.99/MO"),
-  ].join("");
-
-  return emailShell({
-    title: "Your Weekly Public Profile Scan",
-    body,
-    footerNote: "You're receiving this weekly scan because you have a GhostSweep account.",
-    to: d.to,
-  });
-}
-
-function weeklySubject(d: WeeklyReportData): string {
-  const name = d.firstName === "there" ? "" : `${d.firstName}, `;
-  const subject =
-    d.newProfileCount > 0
-      ? `${name}we found ${d.newProfileCount} new public profile${d.newProfileCount !== 1 ? "s" : ""} linked to you`
-      : `${name}your weekly public profile scan`;
-  return subject.charAt(0).toUpperCase() + subject.slice(1);
-}
-
-/**
- * Send the weekly public profile report email via Resend.
- */
-export async function sendWeeklyReportEmail(data: WeeklyReportData): Promise<void> {
-  const html = buildWeeklyReportHtml(data);
-
-  console.log(`[email] Sending weekly report to ${data.to}...`);
-
-  const { error } = await resend.emails.send({
-    from: "Joel from GhostSweep <support@ghostsweep.com>",
-    to: data.to,
-    subject: weeklySubject(data),
-    html,
-  });
-
-  if (error) {
-    console.error("[email] Failed to send weekly report:", error.message);
-    throw new Error(error.message);
-  }
-
-  console.log(`[email] ✅ Weekly report sent to ${data.to}.`);
-}
-
-/** Exported for rendering local previews. */
-export { buildWeeklyReportHtml };
+// The weekly public profile report was merged into the weekly digest (ghostsweep-api
+// scripts/weekly-digest.ts), which reports new profiles from shadow_profiles.created_at.
 
 // ── Teaser Report Email ────────────────────────────────────────────
 
@@ -511,7 +355,7 @@ export interface TeaserReportEmailData {
  * Build the teaser scan report HTML email.
  * Shows a limited preview of findings to drive signups.
  */
-function buildTeaserReportHtml(data: TeaserReportEmailData): string {
+function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: string): string {
   const hiddenCount = Math.max(0, data.totalProfiles - data.topSites.length);
   const username = esc(data.username);
 
@@ -572,29 +416,25 @@ function buildTeaserReportHtml(data: TeaserReportEmailData): string {
     title: "Your Free Identity Scan Results",
     body,
     footerNote: "You're receiving this because you requested a free identity scan on GhostSweep.",
-    to: data.to,
+    unsubscribeUrl,
   });
 }
 
 /**
- * Send the teaser scan report email via Resend.
+ * Send the teaser scan results to the address the visitor gave. A notification to someone who may not
+ * have an account: the gate checks the suppression list (and that person's settings if they do have an
+ * account) and caps how often any address can be emailed, so the form can't be used to flood someone.
  */
-export async function sendTeaserReportEmail(data: TeaserReportEmailData): Promise<void> {
-  const html = buildTeaserReportHtml(data);
-
-  console.log(`[email] Sending teaser report to ${data.to}...`);
-
-  const { error } = await resend.emails.send({
-    from: "Joel from GhostSweep <support@ghostsweep.com>",
+export async function sendTeaserReportEmail(data: TeaserReportEmailData, scanId: string): Promise<void> {
+  await sendEmail({
     to: data.to,
-    subject: `🔍 We found ${data.totalProfiles} accounts linked to "${data.username}"`,
-    html,
+    userId: null,
+    category: "notification",
+    type: "identity-teaser-report",
+    dedupeKey: `identity-teaser:${scanId}`,
+    content: (unsubscribeUrl) => ({
+      subject: `🔍 We found ${data.totalProfiles} accounts linked to "${data.username}"`,
+      html: buildTeaserReportHtml(data, unsubscribeUrl!),
+    }),
   });
-
-  if (error) {
-    console.error("[email] Failed to send teaser:", error.message);
-    throw new Error(error.message);
-  }
-
-  console.log(`[email] ✅ Teaser report sent to ${data.to}.`);
 }

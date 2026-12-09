@@ -4,8 +4,10 @@
  * Phone selectors are skipped — Maigret only searches usernames.
  *
  * Usage:
- *   npx tsx src/scan-all.ts             # scan + send weekly report emails
- *   npx tsx src/scan-all.ts --no-email  # scan only
+ *   npx tsx src/scan-all.ts
+ *
+ * Sends no email: new public profiles reach users in the weekly digest (ghostsweep-api
+ * scripts/weekly-digest.ts), which runs after this.
  */
 import { config } from "dotenv";
 config();
@@ -15,12 +17,9 @@ import { executeMaigretScan, ensureReportsDir, extractEmailPrefix, type MaigretS
 import { getScanOptions } from "./plans.js";
 import { maigretStepMessage } from "./pipeline.js";
 import { mapClaimedProfiles, upsertShadowProfiles, updateSelectorTimestamp } from "./ingestion.js";
-import { sendWeeklyReportEmail } from "./email.js";
-import { fetchWeeklyReportData, snapshotProfileUrls, getReportWindowStart, markWeeklyReportSent } from "./weekly-report.js";
 import { verifyProfiles, buildIdentity } from "./verification.js";
 import { markScanStarted, updateScanStep, markScanFailed, updateScanFoundCount } from "./scan-progress.js";
 
-const NO_EMAIL = process.argv.includes("--no-email");
 
 interface UserSelector {
   id: string;
@@ -69,17 +68,6 @@ async function processSelector(
 
   await updateSelectorTimestamp(selectorId);
   console.log(`  [scan] ✅ Done "${value}" — ${records.length} verified profile(s)`);
-}
-
-async function sendWeeklyReport(
-  userId: string,
-  opts: Parameters<typeof fetchWeeklyReportData>[1]
-): Promise<void> {
-  const data = await fetchWeeklyReportData(userId, opts);
-  if (!data) return;
-
-  await sendWeeklyReportEmail(data);
-  await markWeeklyReportSent(userId);
 }
 
 async function scanAll(): Promise<void> {
@@ -134,10 +122,6 @@ async function scanAll(): Promise<void> {
       continue;
     }
 
-    // Snapshot state before scanning so the report can show what's new
-    const since = await getReportWindowStart(uid);
-    const profilesBefore = await snapshotProfileUrls(uid);
-
     // Create a shadow_scans record for this weekly scan run
     let scanId: string | undefined;
     try {
@@ -174,14 +158,6 @@ async function scanAll(): Promise<void> {
 
       await updateScanFoundCount(scanId, totalProfiles ?? 0);
       await updateScanStep(scanId, "completed");
-    }
-
-    // Send the weekly footprint report email
-    try {
-      if (NO_EMAIL) console.log("  [scan-all] --no-email set, skipping report email.");
-      else await sendWeeklyReport(uid, { since, profilesBefore });
-    } catch (err) {
-      console.error(`  [scan-all] Email failed for ${uid}:`, err);
     }
 
     processed++;

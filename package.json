@@ -8,7 +8,7 @@
     "build": "tsc",
     "dev": "nodemon --exec 'npx tsx src/index.ts' --ext ts --watch src",
     "scan:all": "npx tsx src/scan-all.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "repository": {
     "type": "git",

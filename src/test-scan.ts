@@ -143,7 +143,9 @@ async function testScan(userId: string): Promise<void> {
         .select("*", { count: "exact", head: true })
         .eq("user_id", userId);
 
+      // Goes through the email gate. Set EMAIL_TRANSPORT=log to log instead of sending.
       await sendScanReportEmail({
+        userId,
         to: user.email,
         firstName,
         score: score ?? 0,
@@ -153,7 +155,7 @@ async function testScan(userId: string): Promise<void> {
           siteName: p.site_name,
           category: categorizeSite(p.site_name),
         })),
-      });
+      }, `test-scan:${userId}:${Date.now()}`);
     } catch (emailErr) {
       console.error("[test] Email send failed:", emailErr);
     }

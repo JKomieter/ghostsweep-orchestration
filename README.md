@@ -7,7 +7,7 @@ It runs in two places:
 | Where | What runs | Entry point |
 |---|---|---|
 | **Fly.io** (`ghostsweep-orchestration`) | Express API: on-demand scans, free teaser scans, new-user webhook, PDF reports | `src/index.ts` |
-| **GitHub Actions** (every Monday 06:00 UTC) | Weekly Maigret scan of every user + weekly email | `src/scan-all.ts` |
+| **GitHub Actions** (every Monday 06:00 UTC) | Weekly Maigret scan of every user (no email) | `src/scan-all.ts` |
 
 ## How a scan works
 
@@ -57,6 +57,8 @@ npm run dev            # API on http://localhost:8080 with reload
 | `SUPABASE_SERVICE_ROLE_KEY` | Service-role key — bypasses RLS, **keep it server-side** |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Rate limiting: 3 full scans per user per hour, 3 teaser scans per IP per hour |
 | `RESEND_API_KEY` | Sending report emails |
+| `EMAIL_UNSUBSCRIBE_SECRET` | Signs unsubscribe links; same value as the frontend and ghostsweep-api. Non-essential email isn't sent without it |
+| `EMAIL_TRANSPORT` | `log` to log emails instead of sending them |
 | `PORT` | API port (default `8080`) |
 | `NODE_ENV` | Reported to Sentry as the environment |
 
@@ -68,11 +70,13 @@ npm run dev            # API on http://localhost:8080 with reload
 |---|---|
 | `npm run dev` | Run the API with auto-reload (nodemon + tsx) |
 | `npm run build` | Compile TypeScript to `dist/` |
-| `npm run scan:all` | Weekly scan for **all** users, then send each one the weekly email |
-| `npm run scan:all -- --no-email` | Same scan, no emails, and `last_weekly_report` is left untouched |
-| `npx tsx src/test-scan.ts <user_id>` | Run the full on-demand pipeline for one user (sends the scan report email) |
+| `npm run scan:all` | Weekly scan for **all** users. Sends no email: new findings reach users in the weekly digest (ghostsweep-api `scripts/weekly-digest.ts`) |
+| `EMAIL_TRANSPORT=log npx tsx src/test-scan.ts <user_id>` | Run the full on-demand pipeline for one user; the scan report email is only logged |
+| `npm test` | Email gate tests, including a check that nothing but `src/email-gate.ts` talks to Resend |
 
-There is no automated test suite yet (`npm test` is a placeholder).
+### Email
+
+Every email goes through `src/email-gate.ts`, which asks the database gate (`public.email_gate`) first: account exists and isn't deleted, the user's preferences for the category, the suppression list, and the frequency cap (1/day, 3/week; essential email is exempt). Non-essential email needs `EMAIL_UNSUBSCRIBE_SECRET` and carries one-click unsubscribe headers; without the secret it isn't sent. `EMAIL_TRANSPORT=log` logs instead of sending.
 
 ## API
 
@@ -92,14 +96,14 @@ All routes are in `src/index.ts`. Routes marked 🔒 need `Authorization: Bearer
 
 `.github/workflows/weekly-scan.yml` installs Maigret and runs `npx tsx src/scan-all.ts`. For each user with a username or email selector it:
 
-1. Snapshots the user's current `shadow_profiles` so new ones can be identified afterwards (the table has no `created_at`).
-2. Runs Maigret + verification on each selector, oldest `last_scanned_at` first.
-3. Sends the **Weekly Public Profile Scan** email: total profiles, how many are new, and a list linking to each profile with new ones tagged.
-4. Sets `user_subscriptions.last_weekly_report`, which is the start of the "new since" window next week (falls back to 7 days).
+1. Runs Maigret + verification on each selector, oldest `last_scanned_at` first.
+2. Upserts the results into `shadow_profiles`; new rows get `created_at`, which the weekly digest uses to report what's new.
+
+It sends no email. The separate per-user weekly email was merged into the weekly digest.
 
 Scans run one user at a time and each Maigret run can take several minutes, so a full run takes hours. The workflow's `timeout-minutes: 120` is not enough to reach every user. Raise it, or split the run, before relying on the schedule.
 
-The workflow needs these repository secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `RESEND_API_KEY`.
+The workflow needs these repository secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
 
 ## Emails
 
@@ -139,8 +143,8 @@ src/
   scan-progress.ts  shadow_scans step + progress updates
   teaser.ts         Public teaser scan (top 500 sites)
   webhook.ts        Supabase new-user webhook
-  weekly-report.ts  Data for the weekly email
-  email.ts          Email templates + Resend
+  email.ts          Email templates
+  email-gate.ts     The only path to Resend (see Email above)
   report.ts         Identity Audit PDF (pdfkit)
   supabase.ts       Service-role client
   redis.ts          Upstash rate limiter
@@ -158,4 +162,4 @@ reports/            Temporary Maigret output (one temp folder per scan, deleted 
 | `user_breaches`, `breaches` | Breach records (read by on-demand scans and the PDF) |
 | `shadow_profile_breaches` | Links between profiles and breaches (currently always empty, because profile domains rarely match breached service domains) |
 | `user_security_scores` | 0–100 exposure score |
-| `user_subscriptions` | Plan, and `last_weekly_report` for the weekly email window |
+| `user_subscriptions` | Plan |

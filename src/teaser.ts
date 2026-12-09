@@ -148,9 +148,7 @@ export async function runTeaserScan(
           username,
           totalProfiles: inserted,
           topSites,
-        });
-
-        console.log(`[teaser] 📧 Teaser email sent to ${email}.`);
+        }, scanId);
       } catch (emailErr) {
         console.error("[teaser] Failed to send teaser email:", emailErr);
       }
