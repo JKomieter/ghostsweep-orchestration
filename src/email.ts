@@ -286,7 +286,7 @@ function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl:
     ),
     // The price pitch is marketing: only for users the gate would send marketing to
     promo
-      ? ctaButton("https://ghostsweep.com/dashboard", "🛡️ SECURE MY IDENTITY — $7.99/MO")
+      ? ctaButton("https://ghostsweep.com/dashboard", "🛡️ SECURE MY IDENTITY — FROM $7.41/MO")
       : ctaButton("https://ghostsweep.com/dashboard", "SEE MY FULL REPORT"),
   ].join("");
 
