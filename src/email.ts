@@ -1,5 +1,6 @@
 // Identity Shadow emails. Sent only through the email gate (./email-gate.ts).
 import { EMAIL_SETTINGS_URL, emailAllowed, sendEmail, unsubscribeLinks } from "./email-gate.js";
+import type { BreachCheckState } from "./report-breaches.js";
 
 // ── Light theme ─────────────────────────────────────────────────────
 
@@ -181,7 +182,10 @@ export interface ScanReportEmailData {
   firstName: string;
   score: number;
   totalProfiles: number;
+  /** Distinct breaches for the user's email addresses, as the dashboard counts them */
   breachCount: number;
+  /** Whether that check ran, so 0 is only shown when it did */
+  breachCheck: BreachCheckState;
   /** Top 3 discovered sites to show as teaser rows */
   topSites: Array<{
     siteName: string;
@@ -229,11 +233,20 @@ function getRiskLevel(score: number): { label: string; emoji: string; color: str
   return { label: "Low Risk", emoji: "🟢", color: C.green };
 }
 
+/** 0 is only shown when every address was checked. */
+function breachSummary(count: number, check: BreachCheckState): { text: string; color: string } {
+  if (count > 0) return { text: String(count), color: C.red };
+  if (check === "failed") return { text: "Couldn't check", color: C.orange };
+  if (check === "not_checked") return { text: "Not checked yet", color: C.orange };
+  return { text: "0", color: C.green };
+}
+
 /**
  * Build the scan report HTML email.
  */
-function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl: string } | null): string {
+export function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl: string } | null): string {
   const risk = getRiskLevel(data.score);
+  const breaches = breachSummary(data.breachCount, data.breachCheck);
 
   const body = [
     headline("Your Identity Discovery Report is Ready"),
@@ -256,8 +269,8 @@ function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl:
             },
             { label: "Possible Matches", value: `<span style="color:${C.accent};font-weight:700;">${data.totalProfiles}</span>` },
             {
-              label: "Breaches Linked to Your Accounts",
-              value: `<span style="color:${C.red};font-weight:700;">${data.breachCount}</span>`,
+              label: "Known Breaches for Your Email Addresses",
+              value: `<span style="color:${breaches.color};font-weight:700;">${breaches.text}</span>`,
             },
           ])
       )

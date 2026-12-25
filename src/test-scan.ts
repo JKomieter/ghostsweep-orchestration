@@ -12,6 +12,7 @@ import { extractEmailPrefix, executeMaigretScan, ensureReportsDir } from "./scan
 import { mapClaimedProfiles, upsertShadowProfiles, lookupBreachesByEmail } from "./ingestion.js";
 import { linkBreaches, updateSecurityScore } from "./scoring.js";
 import { sendScanReportEmail, categorizeSite } from "./email.js";
+import { countReportBreaches } from "./report-breaches.js";
 
 async function testScan(userId: string): Promise<void> {
   console.log(`\n${"=".repeat(60)}`);
@@ -137,10 +138,7 @@ async function testScan(userId: string): Promise<void> {
         .select("*", { count: "exact", head: true })
         .eq("user_id", userId);
 
-      const { count: totalBreaches } = await supabase
-        .from("shadow_profile_breaches")
-        .select("*", { count: "exact", head: true })
-        .eq("user_id", userId);
+      const breaches = await countReportBreaches(userId, user);
 
       // Goes through the email gate. Set EMAIL_TRANSPORT=log to log instead of sending.
       await sendScanReportEmail({
@@ -149,7 +147,7 @@ async function testScan(userId: string): Promise<void> {
         firstName,
         score: score ?? 0,
         totalProfiles: totalProfiles ?? 0,
-        breachCount: totalBreaches ?? 0,
+        ...breaches,
         topSites: (profiles ?? []).map((p) => ({
           siteName: p.site_name,
           category: categorizeSite(p.site_name),

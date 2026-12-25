@@ -147,7 +147,7 @@ src/
   email-gate.ts     The only path to Resend (see Email above)
   deletion-links.ts   Checked deletion pages for the sites in the PDF
   report.ts         Identity Audit PDF (pdfkit)
-  report-breaches.ts  Every breach for the user's addresses, for the PDF
+  report-breaches.ts  Every breach for the user's addresses, for the PDF and scan email
   supabase.ts       Service-role client
   redis.ts          Upstash rate limiter
   instrumentation.ts Sentry setup
@@ -162,7 +162,7 @@ reports/            Temporary Maigret output (one temp folder per scan, deleted 
 | `shadow_profiles` | Verified public profiles found by Maigret (`is_teaser` marks free-scan rows) |
 | `shadow_scans` | One row per scan run, with status, progress % and found count |
 | `user_breaches`, `breaches` | Breach records (read by on-demand scans and the PDF) |
-| `email_breaches`, `user_excluded_domains` | Every breach per address, and domains the user hid (read by the PDF) |
+| `email_breaches`, `user_excluded_domains` | Every breach per address, and domains the user hid (read by the PDF and scan email) |
 | `shadow_profile_breaches` | Links between profiles and breaches (currently always empty, because profile domains rarely match breached service domains) |
 | `user_security_scores` | 0–100 exposure score |
 | `user_subscriptions` | Plan |

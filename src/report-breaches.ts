@@ -1,5 +1,5 @@
 /**
- * The breaches in the PDF report: the same set the dashboard counts (lib/breaches.ts in the web app).
+ * The breaches in the PDF report and scan email: the same set the dashboard counts (lib/breaches.ts in the web app).
  *
  * user_breaches only holds breaches tied to an account we found. email_breaches holds every breach
  * for the user's connected addresses and their confirmed sign-up address.
@@ -187,4 +187,18 @@ export async function fetchReportBreaches(
     }),
     breachCheck: checkState(checks),
   };
+}
+
+/** The count for the scan email. The email still goes out if the lookup fails, and says so. */
+export async function countReportBreaches(
+  userId: string,
+  user: User | null | undefined
+): Promise<{ breachCount: number; breachCheck: BreachCheckState }> {
+  try {
+    const { breaches, breachCheck } = await fetchReportBreaches(userId, user);
+    return { breachCount: breaches.length, breachCheck };
+  } catch (err) {
+    console.error("[report] Could not count breaches for the scan email:", err);
+    return { breachCount: 0, breachCheck: "failed" };
+  }
 }

@@ -10,6 +10,7 @@ import { ensureReportsDir, normalizeUsername } from "./scanner.js";
 import { createWebhookRouter } from "./webhook.js";
 import { scheduleScanReportEmail, categorizeSite } from "./email.js";
 import { runUserScan, type UserSelector } from "./pipeline.js";
+import { countReportBreaches } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import { createTeaserScan, runTeaserScan } from "./teaser.js";
 import {
@@ -102,10 +103,7 @@ async function sendReportEmail(userId: string, score: number, scanKey: string): 
   // Adult and dating matches are never named or counted in an email
   const profiles = (allProfiles ?? []).filter((p) => !isSensitiveProfile(p.profile_url));
 
-  const { count: breachCount } = await supabase
-    .from("user_breaches")
-    .select("*", { count: "exact", head: true })
-    .eq("user_id", userId);
+  const breaches = await countReportBreaches(userId, authUser.user);
 
   scheduleScanReportEmail({
     to: email,
@@ -113,7 +111,7 @@ async function sendReportEmail(userId: string, score: number, scanKey: string): 
     firstName,
     score: score ?? 0,
     totalProfiles: profiles.length,
-    breachCount: breachCount ?? 0,
+    ...breaches,
     topSites: profiles.slice(0, 3).map((p) => ({
       siteName: p.site_name,
       category: categorizeSite(p.site_name),
