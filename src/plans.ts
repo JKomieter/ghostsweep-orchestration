@@ -1,19 +1,32 @@
 /**
  * Subscription plans and what each one gets from a scan.
  *
- * The plan comes from user_subscriptions.current_plan. Anything that isn't a
- * paid plan (including no row at all) is treated as free.
+ * The plan comes from user_subscriptions, by the same rule as the web app (lib/entitlements.ts) and
+ * ghostsweep-api. Anything that isn't a current paid plan (including no row at all) is free.
  */
 import supabase from "./supabase.js";
 import type { MaigretScanOptions } from "./scanner.js";
 
-/** Plans that get the full all-sites Maigret scan. */
-export const PAID_PLANS = new Set(["pro", "buster"]);
+/** Plans that get the full all-sites Maigret scan. "sentinel" is Pro Annual, which the database stores as "pro". */
+export const PAID_PLANS = new Set(["pro", "sentinel", "buster"]);
+
+/** The plan in effect now. Buster is a one-time purchase and never lapses; Pro ends at renews_at. */
+export function resolvePlan(
+  row: { current_plan?: string | null; renews_at?: string | null } | null | undefined,
+  now = new Date()
+): string {
+  const plan = row?.current_plan;
+  if (plan === "buster") return plan;
+  if (plan === "pro" || plan === "sentinel") {
+    return row?.renews_at && new Date(row.renews_at) > now ? plan : "free";
+  }
+  return "free";
+}
 
 export async function getUserPlan(userId: string): Promise<string> {
   const { data, error } = await supabase
     .from("user_subscriptions")
-    .select("current_plan")
+    .select("current_plan, renews_at")
     .eq("user_id", userId)
     .maybeSingle();
 
@@ -22,7 +35,7 @@ export async function getUserPlan(userId: string): Promise<string> {
     console.warn(`[plans] Could not read plan for ${userId}, using free:`, error.message);
     return "free";
   }
-  return (data?.current_plan as string | null) ?? "free";
+  return resolvePlan(data);
 }
 
 /**
