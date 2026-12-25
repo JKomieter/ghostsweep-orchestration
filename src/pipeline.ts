@@ -4,7 +4,7 @@
  *
  *   plan: pro / buster → Maigret on all sites (3,000+), otherwise top 500
  *   for each selector:
- *     username / email → Maigret → verify → shadow_profiles + services
+ *     username / email → Maigret → verify → shadow_profiles
  *     email            → also breach lookup by email
  *     phone            → breach lookup by phone
  *   then: link breaches → recalculate score → found_count → completed
@@ -18,7 +18,6 @@ import {
   updateSelectorTimestamp,
   lookupBreachesByEmail,
   lookupBreachesByPhone,
-  upsertDiscoveredServices,
 } from "./ingestion.js";
 import { linkBreaches, updateSecurityScore } from "./scoring.js";
 import { verifyProfiles, buildIdentity, type UserIdentity } from "./verification.js";
@@ -53,6 +52,12 @@ export async function loadIdentity(userId: string): Promise<UserIdentity> {
   return buildIdentity(prefix, email, data?.user?.user_metadata);
 }
 
+/** What the user reads when a scan fails. The real error (commands, file paths) stays in the logs and Sentry. */
+export function scanFailureMessage(err: unknown): string {
+  const timedOut = (err as { killed?: boolean } | null)?.killed === true;
+  return timedOut ? "it took too long. Please run it again." : "something went wrong on our side. Please run it again.";
+}
+
 /** Create a shadow_scans row for a user-owned scan. Returns undefined on failure. */
 export async function createScanRow(userId: string): Promise<string | undefined> {
   const { data, error } = await supabase
@@ -85,12 +90,10 @@ async function scanUsername(
   await step("maigret_scan", maigretStepMessage(scanOptions));
   const results = await executeMaigretScan(username, scanOptions);
   await step("verification");
-  const verified = await verifyProfiles(results, identity);
+  const verified = await verifyProfiles(results, identity, username);
   const records = mapClaimedProfiles(selector.user_id, verified, scanId, selector.id);
   await step("ingestion");
   await upsertShadowProfiles(records);
-  await step("services");
-  await upsertDiscoveredServices(selector.user_id, verified);
 }
 
 /**
@@ -186,8 +189,7 @@ export async function runUserScan(
   const failed = selectors.length - succeeded;
 
   if (succeeded === 0 && selectors.length > 0) {
-    const reason = lastError instanceof Error ? lastError.message : String(lastError);
-    if (scanId) await markScanFailed(scanId, reason);
+    if (scanId) await markScanFailed(scanId, scanFailureMessage(lastError));
     return { score: 0, succeeded, failed };
   }
 

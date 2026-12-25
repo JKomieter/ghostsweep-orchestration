@@ -61,7 +61,7 @@ async function processSelector(
   if (scanId) await updateScanStep(scanId, "maigret_scan", undefined, maigretStepMessage(scanOptions));
   const results = await executeMaigretScan(username, scanOptions);
   if (scanId) await updateScanStep(scanId, "verification");
-  const verified = await verifyProfiles(results, identity);
+  const verified = await verifyProfiles(results, identity, username);
   const records = mapClaimedProfiles(userId, verified, scanId, selectorId);
   if (scanId) await updateScanStep(scanId, "ingestion");
   await upsertShadowProfiles(records);

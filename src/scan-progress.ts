@@ -25,7 +25,6 @@ export type ScanStep =
   | "maigret_scan"
   | "verification"
   | "ingestion"
-  | "services"
   | "breach_lookup"
   | "scoring"
   | "completed";
@@ -40,8 +39,7 @@ const STEPS: Record<ScanStep, StepInfo> = {
   started:       { progress:  5, status: "starting",    message: "Initializing scan…" },
   maigret_scan:  { progress: 25, status: "scanning",    message: "Scanning 500 sites for your accounts…" },
   verification:  { progress: 50, status: "scanning",    message: "Verifying discovered profiles…" },
-  ingestion:     { progress: 65, status: "processing",  message: "Saving discovered accounts…" },
-  services:      { progress: 75, status: "processing",  message: "Cataloging services…" },
+  ingestion:     { progress: 65, status: "processing",  message: "Saving possible matches…" },
   breach_lookup: { progress: 85, status: "processing",  message: "Checking for data breaches…" },
   scoring:       { progress: 93, status: "processing",  message: "Calculating vulnerability score…" },
   completed:     { progress: 100, status: "completed",  message: "Scan complete." },
