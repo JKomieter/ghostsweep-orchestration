@@ -145,6 +145,7 @@ src/
   webhook.ts        Supabase new-user webhook
   email.ts          Email templates
   email-gate.ts     The only path to Resend (see Email above)
+  deletion-links.ts   Checked deletion pages for the sites in the PDF
   report.ts         Identity Audit PDF (pdfkit)
   supabase.ts       Service-role client
   redis.ts          Upstash rate limiter
