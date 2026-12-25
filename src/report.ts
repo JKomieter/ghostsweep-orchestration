@@ -14,6 +14,7 @@ import PDFDocument from "pdfkit";
 import https from "node:https";
 import http  from "node:http";
 import { fetchDeletionServices, findDeletionUrl } from "./deletion-links.js";
+import { fetchReportBreaches, type BreachCheckState, type BreachRecord } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import supabase from "./supabase.js";
 
@@ -76,14 +77,6 @@ interface ShadowProfile {
   deletion_url: string | null;
 }
 
-interface BreachRecord {
-  event_name: string;
-  date: string | null;
-  description: string | null;
-  service_name: string;
-  email: string;
-}
-
 interface RecoverableAsset {
   service_name: string;
   amount: number;
@@ -100,6 +93,7 @@ export interface ReportData {
   inboxAccounts: InboxAccount[];
   shadowProfiles: ShadowProfile[];
   breaches: BreachRecord[];
+  breachCheck: BreachCheckState;
   recoverableAssets: RecoverableAsset[];
   connectedEmails: string[];
 }
@@ -184,25 +178,8 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
     deletion_url:     findDeletionUrl(r.profile_url, deletionServices),
   }));
 
-  // Breach timeline
-  const { data: breachRows } = await supabase
-    .from("user_breaches")
-    .select(`
-      email,
-      created_at,
-      services ( name ),
-      breaches ( name, description, breach_date )
-    `)
-    .eq("user_id", userId)
-    .order("created_at", { ascending: false });
-
-  const breaches: BreachRecord[] = (breachRows ?? []).map((r: any) => ({
-    event_name:   r.breaches?.name ?? "Unknown Breach",
-    date:         r.breaches?.breach_date ?? r.created_at ?? null,
-    description:  r.breaches?.description ?? null,
-    service_name: r.services?.name ?? "Unknown",
-    email:        r.email,
-  }));
+  // Breach timeline: every breach for the user's addresses, account found or not
+  const { breaches, breachCheck } = await fetchReportBreaches(userId, authUser?.user);
 
   // Recoverable assets (gift cards, subscriptions)
   const { data: assetRows } = await supabase
@@ -228,6 +205,7 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
     inboxAccounts,
     shadowProfiles,
     breaches,
+    breachCheck,
     recoverableAssets,
     connectedEmails,
   };
@@ -411,6 +389,12 @@ function statCard(
 
 function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 3) + "..." : text;
+}
+
+/** "Adobe", or "Adobe +2" when there are more */
+function firstOf(items: string[], max: number): string {
+  const first = truncate(items[0] ?? "", max);
+  return items.length > 1 ? `${first} +${items.length - 1}` : first;
 }
 
 /** Table column-header band. */
@@ -635,9 +619,7 @@ function renderCoverPage(
 function renderExecutiveSummary(
   doc: PDFKit.PDFDocument,
   data: ReportData,
-  logo: Buffer | null,
-  pageNum: number,
-  totalPages: number
+  logo: Buffer | null
 ): void {
   drawPageHeader(doc, "01", "Executive Summary", `Prepared for ${data.firstName}  |  ${formatDate(data.generatedAt)}`, logo);
 
@@ -650,10 +632,12 @@ function renderExecutiveSummary(
   const totalAss  = data.recoverableAssets.reduce((s, a) => s + a.amount, 0);
   const CARD_W    = (CONTENT_W - 24) / 4;
   const CARD_H    = 76;
+  // Zero only counts as good news if the check ran
+  const breachesKnown = data.breaches.length > 0 || data.breachCheck === "ok";
 
   statCard(doc, MARGIN,                       y, CARD_W, CARD_H, "Security Grade",    grade,                    gColor);
   statCard(doc, MARGIN + (CARD_W + 8),        y, CARD_W, CARD_H, "Accounts Found",    String(totalAcc),          ACCENT);
-  statCard(doc, MARGIN + (CARD_W + 8) * 2,   y, CARD_W, CARD_H, "Active Breaches",   String(data.breaches.length), data.breaches.length > 0 ? RED : GREEN);
+  statCard(doc, MARGIN + (CARD_W + 8) * 2,   y, CARD_W, CARD_H, "Known Breaches",   breachesKnown ? String(data.breaches.length) : "N/A", !breachesKnown ? MUTED : data.breaches.length > 0 ? RED : GREEN);
   statCard(doc, MARGIN + (CARD_W + 8) * 3,   y, CARD_W, CARD_H, "Recoverable Assets", `$${totalAss.toFixed(2)}`, GREEN);
 
   y += CARD_H + 20;
@@ -705,15 +689,14 @@ function renderExecutiveSummary(
     `This report covers ${data.inboxAccounts.length} verified inbox account(s) discovered across ` +
     `${data.connectedEmails.length} connected email provider(s), ` +
     `${data.shadowProfiles.length} public profile(s) that use your usernames (possible matches: someone else ` +
-    `can have the same username), and ${data.breaches.length} known data breach event(s) linked to your ` +
-    `identity. Review each section for full details and recommended actions.`;
+    `can have the same username), and ${data.breaches.length} known data breach(es) for your ` +
+    `email addresses. Review each section for full details and recommended actions.`;
 
   doc.roundedRect(MARGIN, y, CONTENT_W, 58, 4).fill(OFF_WHITE);
   doc.rect(MARGIN, y, 3, 58).fill(ACCENT);
   doc.fillColor(NAVY2).font(FONT_REGULAR).fontSize(9)
     .text(narrative, MARGIN + 14, y + 10, { width: CONTENT_W - 24, lineGap: 4 });
 
-  drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
 }
 
 /**
@@ -722,12 +705,9 @@ function renderExecutiveSummary(
 function renderInboxDiscovery(
   doc: PDFKit.PDFDocument,
   data: ReportData,
-  logo: Buffer | null,
-  startPage: number,
-  totalPages: number
+  logo: Buffer | null
 ): void {
   const accounts = data.inboxAccounts;
-  let pageNum = startPage;
   let y = newPage(doc, "02", "Inbox Discovery",
     `${accounts.length} verified accounts found across connected email providers`, logo);
 
@@ -743,7 +723,6 @@ function renderInboxDiscovery(
     doc.roundedRect(MARGIN, y + 8, CONTENT_W, 36, 4).fill(OFF_WHITE);
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
       .text("No inbox accounts found yet. Connect a Gmail or Microsoft account to get started.", MARGIN + 14, y + 20, { width: CONTENT_W - 28 });
-    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
     return;
   }
 
@@ -752,8 +731,6 @@ function renderInboxDiscovery(
     const stale = isOlderThan3Years(acc.last_seen_at);
 
     if (y > PAGE_HEIGHT - 76) {
-      drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
-      pageNum++;
       y = newPage(doc, "02", "Inbox Discovery", "continued", logo);
       y = tableHeader(doc, y, COLS);
     }
@@ -801,7 +778,6 @@ function renderInboxDiscovery(
         MARGIN + 16, y, { width: CONTENT_W - 16 });
   }
 
-  drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
 }
 
 /**
@@ -810,12 +786,9 @@ function renderInboxDiscovery(
 function renderShadowWeb(
   doc: PDFKit.PDFDocument,
   data: ReportData,
-  logo: Buffer | null,
-  startPage: number,
-  totalPages: number
+  logo: Buffer | null
 ): void {
   const profiles = data.shadowProfiles;
-  let pageNum = startPage;
   let y = newPage(doc, "03", "Public Profiles",
     `${profiles.length} possible matches: same username, not proof the account is yours`, logo);
 
@@ -831,7 +804,6 @@ function renderShadowWeb(
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
       .text("No shadow profiles found. Run a username scan to populate this section.",
         MARGIN + 14, y + 20, { width: CONTENT_W - 28 });
-    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
     return;
   }
 
@@ -839,8 +811,6 @@ function renderShadowWeb(
     const p = profiles[i]!;
 
     if (y > PAGE_HEIGHT - 76) {
-      drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
-      pageNum++;
       y = newPage(doc, "03", "Public Profiles", "continued", logo);
       y = tableHeader(doc, y, COLS);
     }
@@ -867,7 +837,6 @@ function renderShadowWeb(
     y += ROW_H;
   }
 
-  drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
 }
 
 /**
@@ -876,23 +845,25 @@ function renderShadowWeb(
 function renderBreachTimeline(
   doc: PDFKit.PDFDocument,
   data: ReportData,
-  logo: Buffer | null,
-  startPage: number,
-  totalPages: number
+  logo: Buffer | null
 ): void {
   const breaches = data.breaches;
-  let pageNum = startPage;
   let y = newPage(doc, "04", "Breach Timeline",
-    `${breaches.length} known data breach event(s) linked to your identity`, logo);
+    breaches.length === 0 && data.breachCheck !== "ok"
+      ? "Your email addresses haven't all been checked"
+      : `${breaches.length} known data breach(es) for your email addresses`, logo);
 
   if (breaches.length === 0) {
+    const [title, detail, color] = {
+      ok:          ["No breaches found.", "Your checked email addresses aren't in any breach known to Have I Been Pwned.", GREEN],
+      failed:      ["We couldn't check for breaches.", "The last check of an email address failed. Try again from your dashboard.", AMBER],
+      not_checked: ["Not checked yet.", "Your dashboard shows breaches once your email addresses have been checked.", AMBER],
+    }[data.breachCheck] as [string, string, string];
     doc.roundedRect(MARGIN, y + 8, CONTENT_W, 56, 4).fill(OFF_WHITE);
-    doc.fillColor(GREEN).font(FONT_BOLD).fontSize(14)
-      .text("No breaches detected.", MARGIN + 14, y + 16, { width: CONTENT_W - 28 });
+    doc.fillColor(color).font(FONT_BOLD).fontSize(14)
+      .text(title, MARGIN + 14, y + 16, { width: CONTENT_W - 28 });
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
-      .text("Your connected accounts do not appear in any known data breach databases.",
-        MARGIN + 14, y + 34, { width: CONTENT_W - 28 });
-    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
+      .text(detail, MARGIN + 14, y + 34, { width: CONTENT_W - 28 });
     return;
   }
 
@@ -901,8 +872,6 @@ function renderBreachTimeline(
     const CARD_H  = 72;
 
     if (y > PAGE_HEIGHT - CARD_H - 50) {
-      drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
-      pageNum++;
       y = newPage(doc, "04", "Breach Timeline", "continued", logo);
     }
 
@@ -913,18 +882,18 @@ function renderBreachTimeline(
 
     // Event name
     doc.fillColor(NAVY).font(FONT_BOLD).fontSize(12)
-      .text(b.event_name, MARGIN + 16, y + 10, { width: 240 });
+      .text(b.event_name, MARGIN + 16, y + 10, { width: CONTENT_W - 32, lineBreak: false });
 
     // Meta pills row
     const META_Y = y + 30;
     // Service pill
     doc.roundedRect(MARGIN + 16, META_Y, 90, 14, 7).fill(NAVY3);
     doc.fillColor(WHITE).font(FONT_REGULAR).fontSize(7)
-      .text(b.service_name, MARGIN + 16, META_Y + 4, { width: 90, align: "center" });
+      .text(firstOf(b.services, 16) || "No account found", MARGIN + 16, META_Y + 4, { width: 90, align: "center" });
     // Email pill
     doc.roundedRect(MARGIN + 114, META_Y, 140, 14, 7).fill(NAVY3);
     doc.fillColor(ACCENT).font(FONT_REGULAR).fontSize(7)
-      .text(b.email, MARGIN + 114, META_Y + 4, { width: 140, align: "center" });
+      .text(firstOf(b.emails, 30), MARGIN + 114, META_Y + 4, { width: 140, align: "center" });
     // Date pill
     doc.roundedRect(MARGIN + 262, META_Y, 90, 14, 7).fill(RED_DIM);
     doc.fillColor(WHITE).font(FONT_REGULAR).fontSize(7)
@@ -932,7 +901,7 @@ function renderBreachTimeline(
 
     // Description
     if (b.description) {
-      const desc = b.description.length > 140 ? b.description.slice(0, 137) + "..." : b.description;
+      const desc = truncate(b.description, 110);
       doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(8)
         .text(desc, MARGIN + 16, y + 50, { width: CONTENT_W - 32, lineBreak: false });
     }
@@ -940,7 +909,6 @@ function renderBreachTimeline(
     y += CARD_H + 10;
   }
 
-  drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
 }
 
 /**
@@ -949,13 +917,10 @@ function renderBreachTimeline(
 function renderDeletionRoadmap(
   doc: PDFKit.PDFDocument,
   data: ReportData,
-  logo: Buffer | null,
-  startPage: number,
-  totalPages: number
+  logo: Buffer | null
 ): void {
   const removable = data.shadowProfiles.filter((p) => p.deletion_url);
   const withoutPage = data.shadowProfiles.length - removable.length;
-  let pageNum = startPage;
   let y = newPage(doc, "05", "Deletion Roadmap",
     `${removable.length} possible matches to check, and delete if they're yours`, logo);
 
@@ -977,7 +942,6 @@ function renderDeletionRoadmap(
       .text(title!, MARGIN + 14, y + 18, { width: CONTENT_W - 28 });
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
       .text(detail!, MARGIN + 14, y + 36, { width: CONTENT_W - 28 });
-    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
     return;
   }
 
@@ -985,8 +949,6 @@ function renderDeletionRoadmap(
     const p = removable[i]!;
 
     if (y > PAGE_HEIGHT - 76) {
-      drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
-      pageNum++;
       y = newPage(doc, "05", "Deletion Roadmap", "continued", logo);
       y = tableHeader(doc, y, COLS);
     }
@@ -1012,8 +974,6 @@ function renderDeletionRoadmap(
 
   // Keep the note clear of the footer
   if (y > PAGE_HEIGHT - 100) {
-    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
-    pageNum++;
     y = newPage(doc, "05", "Deletion Roadmap", "continued", logo) + 12;
   }
 
@@ -1030,7 +990,6 @@ function renderDeletionRoadmap(
       MARGIN, y, { width: CONTENT_W, lineGap: 2 }
     );
 
-  drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
 }
 
 // ── PDF assembly ─────────────────────────────────────────────────────────────
@@ -1038,14 +997,12 @@ function renderDeletionRoadmap(
 export async function buildReportPdf(data: ReportData): Promise<Buffer> {
   const logo = await fetchLogoBuffer();
 
-  // Rough total-page estimate for the footer counter
-  const totalPages = 6;
-
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: "LETTER",
       margins: { top: 0, bottom: 0, left: 0, right: 0 },
       autoFirstPage: true,
+      bufferPages: true, // footers need the final page count
       info: {
         Title:    "GhostSweep Identity Audit",
         Author:   "GhostSweep",
@@ -1064,13 +1021,20 @@ export async function buildReportPdf(data: ReportData): Promise<Buffer> {
 
     // Page 1 — executive summary
     doc.addPage();
-    renderExecutiveSummary(doc, data, logo, 2, totalPages);
+    renderExecutiveSummary(doc, data, logo);
 
-    // Pages 2-5
-    renderInboxDiscovery(doc, data,  logo, 3, totalPages);
-    renderShadowWeb(doc, data,       logo, 4, totalPages);
-    renderBreachTimeline(doc, data,  logo, 5, totalPages);
-    renderDeletionRoadmap(doc, data, logo, 6, totalPages);
+    // Sections 02-05, each as many pages as it needs
+    renderInboxDiscovery(doc, data, logo);
+    renderShadowWeb(doc, data, logo);
+    renderBreachTimeline(doc, data, logo);
+    renderDeletionRoadmap(doc, data, logo);
+
+    // Footers go on every page but the cover
+    const { count } = doc.bufferedPageRange();
+    for (let i = 1; i < count; i++) {
+      doc.switchToPage(i);
+      drawFooter(doc, i + 1, count, data.generatedAt, logo);
+    }
 
     doc.end();
   });
