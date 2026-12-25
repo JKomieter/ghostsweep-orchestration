@@ -10,6 +10,7 @@ import { ensureReportsDir, normalizeUsername } from "./scanner.js";
 import { createWebhookRouter } from "./webhook.js";
 import { scheduleScanReportEmail, categorizeSite } from "./email.js";
 import { runUserScan, type UserSelector } from "./pipeline.js";
+import { loadPrivacyScore } from "./privacy-score.js";
 import { countReportBreaches } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import { createTeaserScan, runTeaserScan } from "./teaser.js";
@@ -86,7 +87,7 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
  * Send a single consolidated report email for a user after all their selectors
  * have been scanned. Fetches fresh data so the email reflects the full run.
  */
-async function sendReportEmail(userId: string, score: number, scanKey: string): Promise<void> {
+async function sendReportEmail(userId: string, scanKey: string): Promise<void> {
   const { data: authUser } = await supabase.auth.admin.getUserById(userId);
   const email = authUser?.user?.email;
   if (!email) return;
@@ -103,13 +104,20 @@ async function sendReportEmail(userId: string, score: number, scanKey: string): 
   // Adult and dating matches are never named or counted in an email
   const profiles = (allProfiles ?? []).filter((p) => !isSensitiveProfile(p.profile_url));
 
-  const breaches = await countReportBreaches(userId, authUser.user);
+  const [breaches, privacyScore] = await Promise.all([
+    countReportBreaches(userId, authUser.user),
+    // Without a score the email leaves that line out
+    loadPrivacyScore(userId).catch((err) => {
+      console.error("[scan] Could not load the privacy score for the scan email:", err);
+      return null;
+    }),
+  ]);
 
   scheduleScanReportEmail({
     to: email,
     userId,
     firstName,
-    score: score ?? 0,
+    privacyScore,
     totalProfiles: profiles.length,
     ...breaches,
     topSites: profiles.slice(0, 3).map((p) => ({
@@ -277,7 +285,7 @@ app.post("/scan/:userId", requireAuth, async (req, res) => {
 
   setImmediate(async () => {
     try {
-      const { score, succeeded } = await runUserScan(userId, selectors as UserSelector[], {
+      const { succeeded } = await runUserScan(userId, selectors as UserSelector[], {
         scanId,
         onSelectorError: (selector, err) => {
           Sentry.captureException(err, {
@@ -288,7 +296,7 @@ app.post("/scan/:userId", requireAuth, async (req, res) => {
       });
 
       // One consolidated report email, only if at least one selector worked
-      if (succeeded > 0) await sendReportEmail(userId, score, scanId ?? `${userId}:${Date.now()}`);
+      if (succeeded > 0) await sendReportEmail(userId, scanId ?? `${userId}:${Date.now()}`);
     } catch (err) {
       Sentry.captureException(err, { extra: { userId, scanId } });
       console.error(`[scan] Fatal error for user ${userId}:`, err);

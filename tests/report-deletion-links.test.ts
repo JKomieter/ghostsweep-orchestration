@@ -76,7 +76,7 @@ test("the PDF links to the checked page and has no made-up link", async () => {
     return req;
   });
   const pdf = await buildReportPdf({
-    userId: "u", userEmail: "sam@example.com", firstName: "Sam", generatedAt: "2026-12-25T00:00:00Z", securityScore: 80,
+    userId: "u", userEmail: "sam@example.com", firstName: "Sam", generatedAt: "2026-12-25T00:00:00Z", privacyScore: 80,
     inboxAccounts: [], breaches: [], breachCheck: "ok", recoverableAssets: [], connectedEmails: [],
     shadowProfiles: [
       { site_name: "Example", profile_url: "https://example.com/sam", last_verified_at: null, deletion_url: "https://help.example.com/a-long-address/how-to-delete-your-account" },

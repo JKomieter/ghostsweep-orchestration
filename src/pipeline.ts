@@ -7,7 +7,7 @@
  *     username / email → Maigret → verify → shadow_profiles
  *     email            → also breach lookup by email
  *     phone            → breach lookup by phone
- *   then: link breaches → recalculate score → found_count → completed
+ *   then: link breaches → found_count → completed
  */
 import supabase from "./supabase.js";
 import { executeMaigretScan, extractEmailPrefix, type MaigretScanOptions } from "./scanner.js";
@@ -19,7 +19,7 @@ import {
   lookupBreachesByEmail,
   lookupBreachesByPhone,
 } from "./ingestion.js";
-import { linkBreaches, updateSecurityScore } from "./scoring.js";
+import { linkBreaches } from "./scoring.js";
 import { verifyProfiles, buildIdentity, type UserIdentity } from "./verification.js";
 import {
   markScanStarted,
@@ -39,7 +39,6 @@ export interface UserSelector {
 }
 
 export interface ScanOutcome {
-  score: number;
   succeeded: number;
   failed: number;
 }
@@ -96,11 +95,6 @@ async function scanUsername(
   await upsertShadowProfiles(records);
 }
 
-/**
- * Run one selector through the pipeline.
- * Returns the number of phone breaches found (only non-zero for phone selectors),
- * which feeds into the score.
- */
 interface SelectorContext {
   identity: UserIdentity;
   scanOptions: MaigretScanOptions;
@@ -108,13 +102,14 @@ interface SelectorContext {
   scanId?: string | undefined;
 }
 
+/** Run one selector through the pipeline. */
 async function processSelector(
   selector: UserSelector,
   identity: UserIdentity,
   scanOptions: MaigretScanOptions,
   scanId?: string,
   position?: SelectorPosition
-): Promise<number> {
+): Promise<void> {
   const { selector_type: type, selector_value: value, user_id: userId } = selector;
   const step = async (s: ScanStep, message?: string) => {
     if (scanId) await updateScanStep(scanId, s, position, message);
@@ -122,7 +117,6 @@ async function processSelector(
   const ctx: SelectorContext = { identity, scanOptions, step, scanId };
 
   console.log(`[pipeline] Processing ${type} selector "${value}" (user ${userId})`);
-  let phoneBreaches = 0;
 
   switch (type) {
     case "email":
@@ -133,7 +127,7 @@ async function processSelector(
 
     case "phone":
       await step("breach_lookup");
-      phoneBreaches = await lookupBreachesByPhone(userId, value);
+      await lookupBreachesByPhone(userId, value);
       break;
 
     case "username":
@@ -146,11 +140,10 @@ async function processSelector(
   }
 
   if (selector.id) await updateSelectorTimestamp(selector.id);
-  return phoneBreaches;
 }
 
 /**
- * Scan every selector for one user, then score and finish the scan row.
+ * Scan every selector for one user, then finish the scan row.
  *
  * Each selector fails independently. The scan is marked "failed" only if every
  * selector failed; otherwise it is "completed" with whatever was found.
@@ -168,13 +161,12 @@ export async function runUserScan(
   if (scanId) await markScanStarted(scanId);
 
   const [identity, scanOptions] = await Promise.all([loadIdentity(userId), getScanOptions(userId)]);
-  let phoneBreaches = 0;
   let succeeded = 0;
   let lastError: unknown;
 
   for (const [index, selector] of selectors.entries()) {
     try {
-      phoneBreaches += await processSelector(selector, identity, scanOptions, scanId, {
+      await processSelector(selector, identity, scanOptions, scanId, {
         index,
         total: selectors.length,
       });
@@ -190,12 +182,11 @@ export async function runUserScan(
 
   if (succeeded === 0 && selectors.length > 0) {
     if (scanId) await markScanFailed(scanId, scanFailureMessage(lastError));
-    return { score: 0, succeeded, failed };
+    return { succeeded, failed };
   }
 
   if (scanId) await updateScanStep(scanId, "scoring");
   await linkBreaches(userId);
-  const score = await updateSecurityScore(userId, phoneBreaches);
 
   if (scanId) {
     const { count } = await supabase
@@ -206,6 +197,6 @@ export async function runUserScan(
     await updateScanStep(scanId, "completed");
   }
 
-  console.log(`[pipeline] ✅ User ${userId}: ${succeeded}/${selectors.length} selector(s) ok. Score: ${score}`);
-  return { score, succeeded, failed };
+  console.log(`[pipeline] ✅ User ${userId}: ${succeeded}/${selectors.length} selector(s) ok.`);
+  return { succeeded, failed };
 }

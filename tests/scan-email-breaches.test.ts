@@ -36,7 +36,7 @@ test("a failed lookup doesn't stop the email or read as 0 breaches", async (t) =
 test("the email shows 0 only when the check ran", () => {
   const shown = (breachCount: number, breachCheck: "ok" | "failed" | "not_checked") => {
     const html = buildScanReportHtml(
-      { to: "sam@example.com", userId: "u", firstName: "Sam", score: 10, totalProfiles: 2, topSites: [], breachCount, breachCheck },
+      { to: "sam@example.com", userId: "u", firstName: "Sam", privacyScore: 80, totalProfiles: 2, topSites: [], breachCount, breachCheck },
       null
     );
     return /Known Breaches for Your Email Addresses.*?font-weight:700;">([^<]*)</s.exec(html)?.[1];

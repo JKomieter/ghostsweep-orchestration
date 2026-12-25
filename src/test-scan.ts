@@ -10,8 +10,9 @@ config();
 import supabase from "./supabase.js";
 import { extractEmailPrefix, executeMaigretScan, ensureReportsDir } from "./scanner.js";
 import { mapClaimedProfiles, upsertShadowProfiles, lookupBreachesByEmail } from "./ingestion.js";
-import { linkBreaches, updateSecurityScore } from "./scoring.js";
+import { linkBreaches } from "./scoring.js";
 import { sendScanReportEmail, categorizeSite } from "./email.js";
+import { loadPrivacyScore } from "./privacy-score.js";
 import { countReportBreaches } from "./report-breaches.js";
 
 async function testScan(userId: string): Promise<void> {
@@ -105,10 +106,10 @@ async function testScan(userId: string): Promise<void> {
     await lookupBreachesByEmail(userId, email);
   }
 
-  // 6. Link breaches & update score
-  console.log("\n[test] ── Linking breaches & calculating score ──");
+  // 6. Link breaches & get the privacy score
+  console.log("\n[test] ── Linking breaches & loading the privacy score ──");
   const breachLinks = await linkBreaches(userId);
-  const score = await updateSecurityScore(userId);
+  const score = await loadPrivacyScore(userId);
 
   // 7. Summary
   console.log(`\n${"=".repeat(60)}`);
@@ -116,7 +117,7 @@ async function testScan(userId: string): Promise<void> {
   console.log(`  User:           ${user.email ?? user.id}`);
   console.log(`  Usernames:      ${usernames.map((s) => s.value).join(", ")}`);
   console.log(`  Breach links:   ${breachLinks}`);
-  console.log(`  Security score: ${score}`);
+  console.log(`  Privacy score:  ${score ?? "none yet"}`);
   console.log(`${"=".repeat(60)}\n`);
 
   // 8. Send scan report email immediately (test mode — no 2-min delay)
@@ -145,7 +146,7 @@ async function testScan(userId: string): Promise<void> {
         userId,
         to: user.email,
         firstName,
-        score: score ?? 0,
+        privacyScore: score,
         totalProfiles: totalProfiles ?? 0,
         ...breaches,
         topSites: (profiles ?? []).map((p) => ({

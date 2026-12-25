@@ -31,7 +31,7 @@ Maigret  ──►  verifyProfiles  ──►  shadow_profiles  ──►  email
 
 The on-demand pipeline (`POST /scan/:userId` and the webhook) lives in `src/pipeline.ts`. Each selector fails independently; the scan is marked `failed` only if every selector failed.
 
-On-demand scans (`POST /scan/:userId` and the new-user webhook) also look up breaches and recalculate the exposure score (`src/scoring.ts`). The weekly scan is **Maigret only**: no breach lookup, no scoring, and phone selectors are skipped.
+On-demand scans (`POST /scan/:userId` and the new-user webhook) also look up breaches (`src/scoring.ts`). The weekly scan is **Maigret only**: no breach lookup, and phone selectors are skipped.
 
 ## Getting started
 
@@ -111,7 +111,7 @@ All templates are in `src/email.ts`, built on a shared light-mode layout (`email
 
 | Email | Sent by | Content |
 |---|---|---|
-| Identity Discovery Report | On-demand scan | Score, accounts found, breach count, 3 redacted sample sites |
+| Identity Discovery Report | On-demand scan | Privacy Score, possible matches, breach count, 3 redacted sample sites |
 | Weekly Public Profile Scan | Weekly scan | Maigret profiles, new ones flagged, next steps |
 | Free scan results | Teaser scan | Count found + 3 sample sites, sign-up CTA |
 
@@ -139,7 +139,9 @@ src/
   scanner.ts        Runs Maigret, parses its JSON
   verification.ts   Checks profile pages against the user's identity
   ingestion.ts      Writes shadow_profiles / services / selectors
-  scoring.ts        Breach linking + 0–100 exposure score
+  scoring.ts        Breach linking
+  privacy-score.ts  The dashboard's Privacy Score, for the PDF and scan email (mirrors the web app)
+  protected-senders.ts  Banks, government, etc. that always count as accounts (mirrors the web app)
   scan-progress.ts  shadow_scans step + progress updates
   teaser.ts         Public teaser scan (top 500 sites)
   webhook.ts        Supabase new-user webhook
@@ -164,5 +166,5 @@ reports/            Temporary Maigret output (one temp folder per scan, deleted 
 | `user_breaches`, `breaches` | Breach records (read by on-demand scans and the PDF) |
 | `email_breaches`, `user_excluded_domains` | Every breach per address, and domains the user hid (read by the PDF and scan email) |
 | `shadow_profile_breaches` | Links between profiles and breaches (currently always empty, because profile domains rarely match breached service domains) |
-| `user_security_scores` | 0–100 exposure score |
+| `user_services`, `services`, `deletion_requests` | The accounts behind the Privacy Score |
 | `user_subscriptions` | Plan |

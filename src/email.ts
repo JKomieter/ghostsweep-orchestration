@@ -1,5 +1,6 @@
 // Identity Shadow emails. Sent only through the email gate (./email-gate.ts).
 import { EMAIL_SETTINGS_URL, emailAllowed, sendEmail, unsubscribeLinks } from "./email-gate.js";
+import { scoreLevel } from "./privacy-score.js";
 import type { BreachCheckState } from "./report-breaches.js";
 
 // ── Light theme ─────────────────────────────────────────────────────
@@ -180,7 +181,8 @@ export interface ScanReportEmailData {
   to: string;
   userId: string;
   firstName: string;
-  score: number;
+  /** The dashboard's Privacy Score, higher is better; null when there are no accounts to score */
+  privacyScore: number | null;
   totalProfiles: number;
   /** Distinct breaches for the user's email addresses, as the dashboard counts them */
   breachCount: number;
@@ -223,15 +225,7 @@ export function categorizeSite(siteName: string, tags: string[] = []): string {
   return "Online Platform";
 }
 
-/**
- * Get the risk level label and color based on score.
- */
-function getRiskLevel(score: number): { label: string; emoji: string; color: string } {
-  if (score >= 70) return { label: "Critical Risk", emoji: "🔴", color: C.red };
-  if (score >= 40) return { label: "High Risk", emoji: "🟠", color: C.orange };
-  if (score >= 20) return { label: "Moderate Risk", emoji: "🟡", color: C.yellow };
-  return { label: "Low Risk", emoji: "🟢", color: C.green };
-}
+const SCORE_COLOR = { "At risk": C.red, Fair: C.orange, Good: C.green } as const;
 
 /** 0 is only shown when every address was checked. */
 function breachSummary(count: number, check: BreachCheckState): { text: string; color: string } {
@@ -245,7 +239,6 @@ function breachSummary(count: number, check: BreachCheckState): { text: string; 
  * Build the scan report HTML email.
  */
 export function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl: string } | null): string {
-  const risk = getRiskLevel(data.score);
   const breaches = breachSummary(data.breachCount, data.breachCheck);
 
   const body = [
@@ -263,10 +256,14 @@ export function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscr
       panel(
         sectionTitle("📊 Scan Summary") +
           summaryRows([
-            {
-              label: "Identity Security Score",
-              value: `<span style="color:${risk.color};font-weight:700;">${data.score}/100 (${risk.emoji} ${risk.label})</span>`,
-            },
+            ...(data.privacyScore === null
+              ? []
+              : [
+                  {
+                    label: "Privacy Score (higher is better)",
+                    value: `<span style="color:${SCORE_COLOR[scoreLevel(data.privacyScore)]};font-weight:700;">${data.privacyScore}/100 (${scoreLevel(data.privacyScore)})</span>`,
+                  },
+                ]),
             { label: "Possible Matches", value: `<span style="color:${C.accent};font-weight:700;">${data.totalProfiles}</span>` },
             {
               label: "Known Breaches for Your Email Addresses",
@@ -420,7 +417,7 @@ function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: stri
       panel(
         sectionTitle("🛡️ Take Control of Your Digital Shadow") +
           `<p style="margin:0;font-size:14px;line-height:1.6;">
-                    Sign up for GhostSweep to get the <strong style="color:${C.accent};">full deep scan</strong> across 3,000+ sites, see your complete vulnerability score, uncover data breach links, and send <strong style="color:${C.accent};">automated deletion requests</strong>.
+                    Sign up for GhostSweep to get the <strong style="color:${C.accent};">full deep scan</strong> across 3,000+ sites, see your Privacy Score, uncover data breach links, and send <strong style="color:${C.accent};">automated deletion requests</strong>.
                   </p>`
       )
     ),
