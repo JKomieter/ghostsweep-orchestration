@@ -125,7 +125,8 @@ const PAGE = 1000;
 
 type Page = PromiseLike<{ data: unknown; error: { message: string } | null }>;
 
-async function fetchAll<T>(what: string, page: (from: number, to: number) => Page): Promise<T[]> {
+/** Every row of a query, a page at a time. Throws on error. */
+export async function fetchAll<T>(what: string, page: (from: number, to: number) => Page): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await page(from, from + PAGE - 1);

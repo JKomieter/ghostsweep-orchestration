@@ -81,7 +81,7 @@ test("pages are numbered in order with the real total, and unchecked isn't shown
     return req;
   });
   const data = {
-    userId: "u", userEmail: "sam@example.com", firstName: "Sam", generatedAt: "2026-12-25T00:00:00Z", securityScore: 80,
+    userId: "u", userEmail: "sam@example.com", firstName: "Sam", generatedAt: "2026-12-25T00:00:00Z", privacyScore: 80,
     recoverableAssets: [], connectedEmails: [], breachCheck: "ok" as const,
     inboxAccounts: Array.from({ length: 80 }, (_, i) => ({ service_name: `S${i}`, category: "Other", last_seen_at: null, email: null, source: "gmail" })),
     shadowProfiles: Array.from({ length: 50 }, (_, i) => ({ site_name: `P${i}`, profile_url: `https://p${i}.example/sam`, last_verified_at: null, deletion_url: "https://help.example/delete" })),

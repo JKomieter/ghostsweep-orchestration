@@ -3,7 +3,7 @@
  *
  * Pages:
  *  0. Cover Page           - full-bleed dark cover with logo + tagline
- *  1. Executive Summary    - security grade, stat cards, score bar, overview
+ *  1. Executive Summary    - privacy score, stat cards, score bar, overview
  *  2. Inbox Discovery      - verified accounts from Gmail / Microsoft
  *  3. Shadow Web           - Maigret OSINT hits across 3,000+ sites
  *  4. Breach Timeline      - historical leaks with event cards
@@ -14,6 +14,7 @@ import PDFDocument from "pdfkit";
 import https from "node:https";
 import http  from "node:http";
 import { fetchDeletionServices, findDeletionUrl } from "./deletion-links.js";
+import { loadPrivacyScore, scoreLevel } from "./privacy-score.js";
 import { fetchReportBreaches, type BreachCheckState, type BreachRecord } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import supabase from "./supabase.js";
@@ -89,7 +90,8 @@ export interface ReportData {
   userEmail: string;
   firstName: string;
   generatedAt: string;
-  securityScore: number;
+  /** The dashboard's Privacy Score, higher is better; null when there are no accounts to score */
+  privacyScore: number | null;
   inboxAccounts: InboxAccount[];
   shadowProfiles: ShadowProfile[];
   breaches: BreachRecord[];
@@ -113,13 +115,7 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
     meta.name?.split(" ")[0] ??
     "User";
 
-  // Security score
-  const { data: scoreRow } = await supabase
-    .from("user_security_scores")
-    .select("score")
-    .eq("user_id", userId)
-    .single();
-  const securityScore = scoreRow?.score ?? 0;
+  const privacyScore = await loadPrivacyScore(userId);
 
   // Connected email accounts
   const [{ data: gmailRows }, { data: msftRows }] = await Promise.all([
@@ -201,7 +197,7 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
     userEmail,
     firstName,
     generatedAt: new Date().toISOString(),
-    securityScore,
+    privacyScore,
     inboxAccounts,
     shadowProfiles,
     breaches,
@@ -213,19 +209,9 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
 
 // ── Drawing helpers ──────────────────────────────────────────────────────────
 
-function scoreToGrade(score: number): string {
-  if (score >= 90) return "A";
-  if (score >= 80) return "B";
-  if (score >= 70) return "C";
-  if (score >= 60) return "D";
-  return "F";
-}
-
-function gradeColor(grade: string): string {
-  if (grade === "A") return GREEN;
-  if (grade === "B") return ACCENT;
-  if (grade === "C") return AMBER;
-  return RED;
+function scoreColor(score: number | null): string {
+  if (score === null) return MUTED;
+  return { "At risk": RED, Fair: AMBER, Good: GREEN }[scoreLevel(score)];
 }
 
 function formatDate(iso: string | null): string {
@@ -590,13 +576,13 @@ function renderCoverPage(
   const STRIP_Y = PAGE_HEIGHT - 180;
   doc.rect(0, STRIP_Y, PAGE_WIDTH, 1).fill("#1E3A52");
 
-  const grade     = scoreToGrade(data.securityScore);
-  const gColor    = gradeColor(grade);
+  const scoreText = data.privacyScore === null ? "N/A" : String(data.privacyScore);
+  const sColor    = scoreColor(data.privacyScore);
   const totalAcc  = data.inboxAccounts.length;
   const totalAss  = data.recoverableAssets.reduce((s, a) => s + a.amount, 0);
   const CARD_W    = (CONTENT_W - 24) / 3;
 
-  statCard(doc, MARGIN + 6,                   STRIP_Y + 16, CARD_W, 80, "Security Grade",      grade,                    gColor);
+  statCard(doc, MARGIN + 6,                   STRIP_Y + 16, CARD_W, 80, "Privacy Score",       scoreText,                sColor);
   statCard(doc, MARGIN + 6 + CARD_W + 12,     STRIP_Y + 16, CARD_W, 80, "Accounts Found",      String(totalAcc),          ACCENT);
   statCard(doc, MARGIN + 6 + (CARD_W + 12)*2, STRIP_Y + 16, CARD_W, 80, "Recoverable Assets",  `$${totalAss.toFixed(2)}`, GREEN);
 
@@ -626,8 +612,8 @@ function renderExecutiveSummary(
   let y = 108 + 20;
 
   // ── Stat cards row ──
-  const grade     = scoreToGrade(data.securityScore);
-  const gColor    = gradeColor(grade);
+  const scoreText = data.privacyScore === null ? "N/A" : String(data.privacyScore);
+  const sColor    = scoreColor(data.privacyScore);
   const totalAcc  = data.inboxAccounts.length;
   const totalAss  = data.recoverableAssets.reduce((s, a) => s + a.amount, 0);
   const CARD_W    = (CONTENT_W - 24) / 4;
@@ -635,7 +621,7 @@ function renderExecutiveSummary(
   // Zero only counts as good news if the check ran
   const breachesKnown = data.breaches.length > 0 || data.breachCheck === "ok";
 
-  statCard(doc, MARGIN,                       y, CARD_W, CARD_H, "Security Grade",    grade,                    gColor);
+  statCard(doc, MARGIN,                       y, CARD_W, CARD_H, "Privacy Score",     scoreText,                sColor);
   statCard(doc, MARGIN + (CARD_W + 8),        y, CARD_W, CARD_H, "Accounts Found",    String(totalAcc),          ACCENT);
   statCard(doc, MARGIN + (CARD_W + 8) * 2,   y, CARD_W, CARD_H, "Known Breaches",   breachesKnown ? String(data.breaches.length) : "N/A", !breachesKnown ? MUTED : data.breaches.length > 0 ? RED : GREEN);
   statCard(doc, MARGIN + (CARD_W + 8) * 3,   y, CARD_W, CARD_H, "Recoverable Assets", `$${totalAss.toFixed(2)}`, GREEN);
@@ -643,11 +629,16 @@ function renderExecutiveSummary(
   y += CARD_H + 20;
 
   // ── Score bar ──
-  const pct = Math.min(100, data.securityScore);
+  const pct = data.privacyScore ?? 0;
   doc.fillColor(NAVY).font(FONT_BOLD).fontSize(9)
-    .text(`Security Score`, MARGIN, y);
+    .text(`Privacy Score (higher is better)`, MARGIN, y);
   doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
-    .text(`${pct} / 100`, PAGE_WIDTH - MARGIN - 50, y, { width: 50, align: "right" });
+    .text(
+      data.privacyScore === null
+        ? "Connect an inbox or add accounts to get your score"
+        : `${pct} / 100, ${scoreLevel(pct)}`,
+      PAGE_WIDTH - MARGIN - 280, y, { width: 280, align: "right" }
+    );
   y += 14;
 
   // Track
@@ -655,7 +646,7 @@ function renderExecutiveSummary(
   // Fill
   if (pct > 0) {
     const fillW = Math.max(10, Math.round(CONTENT_W * pct / 100));
-    doc.roundedRect(MARGIN, y, fillW, 10, 5).fill(gColor);
+    doc.roundedRect(MARGIN, y, fillW, 10, 5).fill(sColor);
   }
   y += 24;
 

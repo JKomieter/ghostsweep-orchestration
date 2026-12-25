@@ -41,7 +41,7 @@ const STEPS: Record<ScanStep, StepInfo> = {
   verification:  { progress: 50, status: "scanning",    message: "Verifying discovered profiles…" },
   ingestion:     { progress: 65, status: "processing",  message: "Saving possible matches…" },
   breach_lookup: { progress: 85, status: "processing",  message: "Checking for data breaches…" },
-  scoring:       { progress: 93, status: "processing",  message: "Calculating vulnerability score…" },
+  scoring:       { progress: 93, status: "processing",  message: "Matching profiles with known breaches…" },
   completed:     { progress: 100, status: "completed",  message: "Scan complete." },
 };
 
