@@ -27,7 +27,7 @@ Maigret  ──►  verifyProfiles  ──►  shadow_profiles  ──►  email
 4. **Ingestion** upserts verified profiles into `shadow_profiles`, keyed on `(user_id, profile_url)` (`src/ingestion.ts`).
 5. **Progress** is written to `shadow_scans` as the scan moves through its steps, so the dashboard can show a progress bar (`src/scan-progress.ts`). With several selectors, progress is spread across them so it only moves forward.
 
-**Scan size depends on the plan** (`src/plans.ts`): users whose `user_subscriptions.current_plan` is `pro` or `buster` get Maigret's full site list (`-a`, 3,000+ sites, ~9 min per username, 30 min timeout). Everyone else, and the public teaser, gets the top 500 sites (5 min timeout). This applies to on-demand and weekly scans.
+**Scan size depends on the plan** (`src/plans.ts`): users with Buster, or with Pro (monthly or annual) that hasn't passed `renews_at`, get Maigret's full site list (`-a`, 3,000+ sites, ~9 min per username, 30 min timeout). Everyone else, and the public teaser, gets the top 500 sites (5 min timeout). This applies to on-demand and weekly scans.
 
 The on-demand pipeline (`POST /scan/:userId` and the webhook) lives in `src/pipeline.ts`. Each selector fails independently; the scan is marked `failed` only if every selector failed.
 
