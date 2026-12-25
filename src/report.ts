@@ -7,12 +7,13 @@
  *  2. Inbox Discovery      - verified accounts from Gmail / Microsoft
  *  3. Shadow Web           - Maigret OSINT hits across 3,000+ sites
  *  4. Breach Timeline      - historical leaks with event cards
- *  5. Deletion Roadmap     - high-risk accounts with deletion links
+ *  5. Deletion Roadmap     - matches on sites whose deletion page a person has checked
  */
 
 import PDFDocument from "pdfkit";
 import https from "node:https";
 import http  from "node:http";
+import { fetchDeletionServices, findDeletionUrl } from "./deletion-links.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import supabase from "./supabase.js";
 
@@ -70,8 +71,9 @@ interface InboxAccount {
 interface ShadowProfile {
   site_name: string;
   profile_url: string;
-  risk_level: number;
   last_verified_at: string | null;
+  /** Checked page for deleting an account there, or null if we don't have one */
+  deletion_url: string | null;
 }
 
 interface BreachRecord {
@@ -89,7 +91,7 @@ interface RecoverableAsset {
   status: string;
 }
 
-interface ReportData {
+export interface ReportData {
   userId: string;
   userEmail: string;
   firstName: string;
@@ -164,19 +166,22 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
   }));
 
   // Shadow profiles (Maigret / selector scans)
+  // Signed-in scans leave is_teaser empty, so "= false" would match none of them
   const { data: profileRows } = await supabase
     .from("shadow_profiles")
-    .select("site_name, profile_url, risk_level, last_verified_at")
+    .select("site_name, profile_url, last_verified_at")
     .eq("user_id", userId)
-    .eq("is_teaser", false)
-    .order("risk_level", { ascending: false });
+    .not("is_teaser", "is", true)
+    .order("site_name", { ascending: true });
 
   // Adult and dating matches are left out: this PDF gets shared, and the match may be someone else
-  const shadowProfiles: ShadowProfile[] = (profileRows ?? []).filter((r: any) => !isSensitiveProfile(r.profile_url)).map((r: any) => ({
+  const visibleProfiles = (profileRows ?? []).filter((r: any) => !isSensitiveProfile(r.profile_url));
+  const deletionServices = await fetchDeletionServices(visibleProfiles.map((r: any) => r.profile_url));
+  const shadowProfiles: ShadowProfile[] = visibleProfiles.map((r: any) => ({
     site_name:        r.site_name,
     profile_url:      r.profile_url,
-    risk_level:       r.risk_level ?? 1,
     last_verified_at: r.last_verified_at ?? null,
+    deletion_url:     findDeletionUrl(r.profile_url, deletionServices),
   }));
 
   // Breach timeline
@@ -404,18 +409,8 @@ function statCard(
     .text(label.toUpperCase(), x + 14, y + h - 18, { width: w - 28 });
 }
 
-/** Risk badge pill — inline coloured capsule. */
-function riskBadge(
-  doc: PDFKit.PDFDocument,
-  x: number,
-  y: number,
-  label: string,
-  color: string
-): void {
-  const W = 46, H = 13;
-  doc.roundedRect(x, y, W, H, 6).fill(color);
-  doc.fillColor(WHITE).font(FONT_BOLD).fontSize(7)
-    .text(label.toUpperCase(), x, y + 3, { width: W, align: "center" });
+function truncate(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 3) + "..." : text;
 }
 
 /** Table column-header band. */
@@ -825,10 +820,9 @@ function renderShadowWeb(
     `${profiles.length} possible matches: same username, not proof the account is yours`, logo);
 
   const C1 = { label: "Site Name",     x: MARGIN,       w: 145 };
-  const C2 = { label: "Profile URL",   x: MARGIN + 145, w: 210 };
-  const C3 = { label: "Risk",          x: MARGIN + 355, w: 75  };
-  const C4 = { label: "Last Verified", x: MARGIN + 430, w: 82  };
-  const COLS = [C1, C2, C3, C4];
+  const C2 = { label: "Profile URL",   x: MARGIN + 145, w: 285 };
+  const C3 = { label: "Last Verified", x: MARGIN + 430, w: 82  };
+  const COLS = [C1, C2, C3];
 
   y = tableHeader(doc, y, COLS);
 
@@ -841,15 +835,8 @@ function renderShadowWeb(
     return;
   }
 
-  const riskMeta = (level: number): { label: string; color: string } => {
-    if (level >= 4) return { label: "HIGH",   color: RED    };
-    if (level === 3) return { label: "MEDIUM", color: AMBER  };
-    return              { label: "LOW",    color: GREEN  };
-  };
-
   for (let i = 0; i < profiles.length; i++) {
-    const p    = profiles[i]!;
-    const risk = riskMeta(p.risk_level);
+    const p = profiles[i]!;
 
     if (y > PAGE_HEIGHT - 76) {
       drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
@@ -867,20 +854,15 @@ function renderShadowWeb(
       doc.rect(MARGIN, y, CONTENT_W, ROW_H).fill(WHITE);
     }
 
-    const truncUrl = p.profile_url.length > 42
-      ? p.profile_url.slice(0, 39) + "..."
-      : p.profile_url;
+    const truncUrl = truncate(p.profile_url, 60);
 
     doc.fillColor(NAVY).font(FONT_BOLD).fontSize(8)
       .text(p.site_name, C1.x + 6, y + 5, { width: C1.w - 12, lineBreak: false });
     doc.fillColor(ACCENT).font(FONT_REGULAR).fontSize(8)
       .text(truncUrl, C2.x + 6, y + 5, { width: C2.w - 12, lineBreak: false });
 
-    // Risk badge
-    riskBadge(doc, C3.x + 6, y + 3, risk.label, risk.color);
-
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(8)
-      .text(formatDate(p.last_verified_at), C4.x + 6, y + 5, { width: C4.w - 12, lineBreak: false });
+      .text(formatDate(p.last_verified_at), C3.x + 6, y + 5, { width: C3.w - 12, lineBreak: false });
 
     y += ROW_H;
   }
@@ -971,38 +953,36 @@ function renderDeletionRoadmap(
   startPage: number,
   totalPages: number
 ): void {
-  const highRisk = data.shadowProfiles.filter((p) => p.risk_level >= 3);
+  const removable = data.shadowProfiles.filter((p) => p.deletion_url);
+  const withoutPage = data.shadowProfiles.length - removable.length;
   let pageNum = startPage;
   let y = newPage(doc, "05", "Deletion Roadmap",
-    `${highRisk.length} higher-risk possible matches to check, and remove if they're yours`, logo);
+    `${removable.length} possible matches to check, and delete if they're yours`, logo);
 
-  const C1 = { label: "Site Name",     x: MARGIN,       w: 148 };
-  const C2 = { label: "Risk",          x: MARGIN + 148, w: 70  };
-  const C3 = { label: "Last Verified", x: MARGIN + 218, w: 100 };
-  const C4 = { label: "Deletion Link", x: MARGIN + 318, w: 194 };
-  const COLS = [C1, C2, C3, C4];
+  const C1 = { label: "Site Name",     x: MARGIN,       w: 110 };
+  const C2 = { label: "Profile",       x: MARGIN + 110, w: 190 };
+  const C3 = { label: "Deletion Page", x: MARGIN + 300, w: 216 };
+  const COLS = [C1, C2, C3];
 
   y = tableHeader(doc, y, COLS);
 
-  if (highRisk.length === 0) {
-    doc.roundedRect(MARGIN, y + 8, CONTENT_W, 56, 4).fill(OFF_WHITE);
-    doc.fillColor(GREEN).font(FONT_BOLD).fontSize(14)
-      .text("All clear.", MARGIN + 14, y + 16, { width: CONTENT_W - 28 });
+  if (removable.length === 0) {
+    const [title, detail] = data.shadowProfiles.length === 0
+      ? ["No public profiles found yet.", "Run a username scan to fill in this section."]
+      : ["No checked deletion pages yet.",
+         `We haven't confirmed a deletion page for the ${withoutPage} possible match(es) in section 03. ` +
+         "Look for account deletion in each site's settings or help pages."];
+    doc.roundedRect(MARGIN, y + 8, CONTENT_W, 64, 4).fill(OFF_WHITE);
+    doc.fillColor(NAVY).font(FONT_BOLD).fontSize(12)
+      .text(title!, MARGIN + 14, y + 18, { width: CONTENT_W - 28 });
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(9)
-      .text("No high-priority ghost accounts flagged. Your digital footprint looks clean.",
-        MARGIN + 14, y + 34, { width: CONTENT_W - 28 });
+      .text(detail!, MARGIN + 14, y + 36, { width: CONTENT_W - 28 });
     drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
     return;
   }
 
-  const riskMeta = (level: number): { label: string; color: string } => {
-    if (level >= 4) return { label: "HIGH",   color: RED   };
-    return              { label: "MEDIUM", color: AMBER };
-  };
-
-  for (let i = 0; i < highRisk.length; i++) {
-    const p    = highRisk[i]!;
-    const risk = riskMeta(p.risk_level);
+  for (let i = 0; i < removable.length; i++) {
+    const p = removable[i]!;
 
     if (y > PAGE_HEIGHT - 76) {
       drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
@@ -1011,43 +991,42 @@ function renderDeletionRoadmap(
       y = tableHeader(doc, y, COLS);
     }
 
-    let deletionUrl = "";
-    try {
-      deletionUrl = `${new URL(p.profile_url).origin}/settings/delete`;
-    } catch {
-      deletionUrl = p.profile_url;
-    }
-    const truncDel = deletionUrl.length > 40
-      ? deletionUrl.slice(0, 37) + "..."
-      : deletionUrl;
-
     const ROW_H = 18;
     if (i % 2 === 0) {
       doc.rect(MARGIN, y, CONTENT_W, ROW_H).fill(OFF_WHITE);
-      doc.rect(MARGIN, y, 2, ROW_H).fill(risk.color);
+      doc.rect(MARGIN, y, 2, ROW_H).fill(ACCENT);
     } else {
       doc.rect(MARGIN, y, CONTENT_W, ROW_H).fill(WHITE);
     }
 
     doc.fillColor(NAVY).font(FONT_BOLD).fontSize(8)
-      .text(p.site_name, C1.x + 6, y + 5, { width: C1.w - 12, lineBreak: false });
-
-    riskBadge(doc, C2.x + 6, y + 3, risk.label, risk.color);
-
+      .text(truncate(p.site_name, 22), C1.x + 6, y + 5, { width: C1.w - 12, lineBreak: false });
     doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(8)
-      .text(formatDate(p.last_verified_at), C3.x + 6, y + 5, { width: C3.w - 12, lineBreak: false });
+      .text(truncate(p.profile_url, 42), C2.x + 6, y + 5, { width: C2.w - 12, lineBreak: false, link: p.profile_url });
+    // The full address is behind the shortened text
     doc.fillColor(ACCENT).font(FONT_REGULAR).fontSize(8)
-      .text(truncDel, C4.x + 6, y + 5, { width: C4.w - 12, lineBreak: false });
+      .text(truncate(p.deletion_url!, 48), C3.x + 6, y + 5, { width: C3.w - 12, lineBreak: false, link: p.deletion_url! });
 
     y += ROW_H;
+  }
+
+  // Keep the note clear of the footer
+  if (y > PAGE_HEIGHT - 100) {
+    drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
+    pageNum++;
+    y = newPage(doc, "05", "Deletion Roadmap", "continued", logo) + 12;
   }
 
   y += 16;
   rule(doc, y);
   y += 12;
+  const others = withoutPage > 0
+    ? ` We haven't confirmed one for the other ${withoutPage} possible match(es) in section 03, so they aren't listed here.`
+    : "";
   doc.fillColor(MUTED).font(FONT_REGULAR).fontSize(7.5)
     .text(
-      "Deletion links are best-effort estimates based on common account settings paths. Always verify the correct URL via the service's official help documentation.",
+      "Open the profile first: someone else can have the same username. We checked each deletion page by hand, " +
+      `but sites do move them.${others}`,
       MARGIN, y, { width: CONTENT_W, lineGap: 2 }
     );
 
