@@ -242,7 +242,7 @@ function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl:
               <td style="padding-bottom:24px;font-size:15px;line-height:1.6;">
                 <p style="margin:0 0 16px;">Hello <strong style="color:${C.heading};">${esc(data.firstName)}</strong>,</p>
                 <p style="margin:0 0 16px;">
-                  Our engines have completed a deep scan of the public web for your digital <strong style="color:${C.heading};">"shadow."</strong> We searched <strong style="color:${C.heading};">3,000+ platforms</strong> to identify where your personal data is still active and vulnerable.
+                  We've finished searching public websites for profiles that use your usernames. These are <strong style="color:${C.heading};">possible matches</strong>: someone else can have the same username, so check each one before you act on it.
                 </p>
               </td>
             </tr>`,
@@ -254,26 +254,28 @@ function buildScanReportHtml(data: ScanReportEmailData, promo: { unsubscribeUrl:
               label: "Identity Security Score",
               value: `<span style="color:${risk.color};font-weight:700;">${data.score}/100 (${risk.emoji} ${risk.label})</span>`,
             },
-            { label: "Accounts Found", value: `<span style="color:${C.accent};font-weight:700;">${data.totalProfiles}</span>` },
+            { label: "Possible Matches", value: `<span style="color:${C.accent};font-weight:700;">${data.totalProfiles}</span>` },
             {
-              label: "Data Breach Links",
-              value: `<span style="color:${C.red};font-weight:700;">${data.breachCount} verified exposure${data.breachCount !== 1 ? "s" : ""}</span>`,
+              label: "Breaches Linked to Your Accounts",
+              value: `<span style="color:${C.red};font-weight:700;">${data.breachCount}</span>`,
             },
           ])
       )
     ),
-    section(
-      sectionTitle("⚠️ Top Exposure Risks") +
-        dataTable(
-          ["Platform", "Discovery Type", "Status"],
-          data.topSites.map((s) => [esc(s.siteName), esc(s.category), "⚠️ Redacted"]),
-          C.orange
+    data.topSites.length > 0
+      ? section(
+          sectionTitle("Profiles Using Your Username") +
+            dataTable(
+              ["Platform", "Type", "Status"],
+              data.topSites.map((s) => [esc(s.siteName), esc(s.category), "Possible match"]),
+              C.orange
+            )
         )
-    ),
+      : "",
     section(
       callout(
         C.red,
-        `<strong style="color:${C.red};">Why is this a risk?</strong> Abandoned accounts are the #1 entry point for credential stuffing and identity theft. We found your information linked to breaches where clear-text passwords and home addresses were leaked.`
+        `<strong style="color:${C.red};">Why is this a risk?</strong> Old accounts often keep your personal details and a password you may have used elsewhere. If one of these is yours and you don't use it, close it.`
       )
     ),
     section(
@@ -360,7 +362,7 @@ function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: stri
   const username = esc(data.username);
 
   const body = [
-    headline(`🔍 We Found ${data.totalProfiles} Account${data.totalProfiles !== 1 ? "s" : ""} Linked to "${username}"`),
+    headline(`🔍 We Found ${data.totalProfiles} Public Profile${data.totalProfiles !== 1 ? "s" : ""} Using "${username}"`),
     `
             <tr>
               <td style="padding-bottom:24px;font-size:15px;line-height:1.6;">
@@ -368,7 +370,7 @@ function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: stri
                   We just scanned the <strong style="color:${C.heading};">top 500 platforms</strong> on the internet for the username <strong style="color:${C.accent};">"${username}"</strong> — and here's what we found.
                 </p>
                 <p style="margin:0 0 16px;">
-                  Each of these accounts is a potential entry point for <strong style="color:${C.heading};">identity theft, credential stuffing, or data leaks.</strong>
+                  These are <strong style="color:${C.heading};">possible matches</strong>: someone else can have the same username, so check which ones are yours.
                 </p>
               </td>
             </tr>`,
@@ -378,7 +380,7 @@ function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: stri
           summaryRows([
             { label: "Username Scanned", value: `<span style="color:${C.accent};font-weight:700;">${username}</span>` },
             { label: "Sites Checked", value: `<span style="color:${C.heading};font-weight:700;">500</span>` },
-            { label: "Active Accounts Found", value: `<span style="color:${C.red};font-weight:700;">${data.totalProfiles}</span>` },
+            { label: "Possible Matches", value: `<span style="color:${C.red};font-weight:700;">${data.totalProfiles}</span>` },
           ])
       )
     ),
@@ -386,19 +388,19 @@ function buildTeaserReportHtml(data: TeaserReportEmailData, unsubscribeUrl: stri
       sectionTitle("⚠️ Sample Discoveries") +
         dataTable(
           ["Platform", "Category", "Status"],
-          data.topSites.map((s) => [esc(s.siteName), esc(s.category), "⚠️ Active"]),
+          data.topSites.map((s) => [esc(s.siteName), esc(s.category), "Possible match"]),
           C.orange
         ) +
         (hiddenCount > 0
           ? `<p style="margin:12px 0 0;font-size:13px;color:${C.muted};text-align:center;">
-                  + <strong style="color:${C.orange};">${hiddenCount} more accounts</strong> hidden. Sign up to see the full report.
+                  + <strong style="color:${C.orange};">${hiddenCount} more</strong> hidden. Sign up to see the full report.
                 </p>`
           : "")
     ),
     section(
       callout(
         C.red,
-        `<strong style="color:${C.red};">Why should you care?</strong> Abandoned and forgotten accounts are the #1 entry point for credential stuffing and identity theft. Hackers target old accounts with reused passwords to break into your primary email, banking, and social media.`
+        `<strong style="color:${C.red};">Why should you care?</strong> Old accounts often keep your personal details and a password you may have used elsewhere. If one of these is yours and you don't use it, close it.`
       )
     ),
     section(
@@ -433,7 +435,7 @@ export async function sendTeaserReportEmail(data: TeaserReportEmailData, scanId:
     type: "identity-teaser-report",
     dedupeKey: `identity-teaser:${scanId}`,
     content: (unsubscribeUrl) => ({
-      subject: `🔍 We found ${data.totalProfiles} accounts linked to "${data.username}"`,
+      subject: `🔍 We found ${data.totalProfiles} public profile${data.totalProfiles !== 1 ? "s" : ""} using "${data.username}"`,
       html: buildTeaserReportHtml(data, unsubscribeUrl!),
     }),
   });

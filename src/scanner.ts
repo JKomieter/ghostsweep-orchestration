@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { createSlots } from "./scan-slots.js";
 
 const REPORTS_DIR = path.resolve(process.cwd(), "reports");
 /** Top-500 scans finish well inside this. */
@@ -8,6 +9,13 @@ const MAIGRET_TIMEOUT_MS = 5 * 60 * 1000;
 /** Full (-a, 3,000+ sites) scans take much longer. */
 const MAIGRET_ALL_SITES_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_USERNAME_LENGTH = 100;
+
+/**
+ * How many Maigret runs share the server at once; the rest wait. Full scans take up to 30 minutes, so
+ * they can't fill every slot and keep new sign-ups waiting. The time limits only count running time.
+ */
+const anyScanSlot = createSlots(3);
+const fullScanSlot = createSlots(2);
 
 /**
  * Ensure the ./reports directory exists. Each scan writes into its own
@@ -109,6 +117,18 @@ export async function executeMaigretScan(
   username: string,
   options: MaigretScanOptions = {}
 ): Promise<MaigretSiteResult[]> {
+  const scan = () => anyScanSlot(() => runMaigret(username, options));
+  return options.allSites ? fullScanSlot(scan) : scan();
+}
+
+/**
+ * Flags for every run. Without --no-recursion, Maigret goes on to search any other name it sees on a
+ * profile ("brisko.handley" led to "Brisko": 90 accounts of other people), which ran dotted usernames
+ * into the time limit and could leave that other name's report as the one we read.
+ */
+const BASE_ARGS = ["--json", "simple", "--no-progressbar", "--no-recursion"];
+
+async function runMaigret(username: string, options: MaigretScanOptions): Promise<MaigretSiteResult[]> {
   await ensureReportsDir();
   const sanitized = normalizeUsername(username);
   if (sanitized !== username) {
@@ -131,12 +151,12 @@ export async function executeMaigretScan(
 
     if (useDirect) {
       await run("maigret", [
-        sanitized, "--json", "simple", "--no-progressbar", "--folderoutput", outDir, ...scopeArgs,
+        sanitized, ...BASE_ARGS, "--folderoutput", outDir, ...scopeArgs,
       ], timeoutMs);
     } else {
       await run("docker", [
         "run", "--rm", "-v", `${outDir}:/app/reports`, "soxoj/maigret:latest",
-        sanitized, "--json", "simple", "--no-progressbar", ...scopeArgs,
+        sanitized, ...BASE_ARGS, ...scopeArgs,
       ], timeoutMs);
     }
 

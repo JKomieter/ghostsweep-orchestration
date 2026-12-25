@@ -8,6 +8,8 @@
  */
 import supabase from "./supabase.js";
 import { executeMaigretScan } from "./scanner.js";
+import { buildIdentity, verifyProfiles } from "./verification.js";
+import { isSensitiveProfile } from "./sensitive-sites.js";
 import { categorizeSite, sendTeaserReportEmail } from "./email.js";
 
 const TEASER_TOP_SITES = 500;
@@ -55,7 +57,7 @@ export async function createTeaserScan(
  * Run the full teaser pipeline in the background.
  *
  *  1. Execute Maigret with --top 500 --json simple
- *  2. Parse the report
+ *  2. Parse the report, drop adult/dating sites and confirm each profile is real
  *  3. Insert results into shadow_profiles with is_teaser = true
  *  4. Increment progress by ~10 % for every 50 sites processed
  *  5. Mark scan as completed
@@ -72,10 +74,12 @@ export async function runTeaserScan(
     const results = await executeMaigretScan(username, { topSites: TEASER_TOP_SITES });
 
     // ── 2. Filter results ─────────────────────────────────────────
-    await updateTeaserProgress(scanId, 50, "scanning", "Processing results…");
+    await updateTeaserProgress(scanId, 50, "scanning", "Checking each profile is real…");
 
-    const claimed = results.filter((r) => r.status === "claimed");
-    console.log(`[teaser] Found ${claimed.length} claimed profiles out of ${results.length} sites.`);
+    // Anyone can type anyone's username here, so adult and dating sites are left out
+    const safe = results.filter((r) => !isSensitiveProfile(r.url, r.tags));
+    const claimed = await verifyProfiles(safe, buildIdentity(""), username);
+    console.log(`[teaser] ${claimed.length} confirmed profiles out of ${results.length} sites.`);
 
     // ── 3. Insert profiles in batches, updating progress ──────────
     const now = new Date().toISOString();

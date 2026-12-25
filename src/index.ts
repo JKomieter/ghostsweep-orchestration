@@ -10,6 +10,7 @@ import { ensureReportsDir, normalizeUsername } from "./scanner.js";
 import { createWebhookRouter } from "./webhook.js";
 import { scheduleScanReportEmail, categorizeSite } from "./email.js";
 import { runUserScan, type UserSelector } from "./pipeline.js";
+import { isSensitiveProfile } from "./sensitive-sites.js";
 import { createTeaserScan, runTeaserScan } from "./teaser.js";
 import {
   generateAndUploadReport,
@@ -92,17 +93,14 @@ async function sendReportEmail(userId: string, score: number, scanKey: string): 
   const meta = authUser.user?.user_metadata;
   const firstName = meta?.first_name ?? meta?.full_name?.split(" ")[0] ?? meta?.name?.split(" ")[0] ?? "there";
 
-  const { data: profiles } = await supabase
+  const { data: allProfiles } = await supabase
     .from("shadow_profiles")
-    .select("site_name")
+    .select("site_name, profile_url")
     .eq("user_id", userId)
-    .order("last_verified_at", { ascending: false })
-    .limit(3);
-
-  const { count: totalProfiles } = await supabase
-    .from("shadow_profiles")
-    .select("*", { count: "exact", head: true })
-    .eq("user_id", userId);
+    .eq("status", "active")
+    .order("last_verified_at", { ascending: false });
+  // Adult and dating matches are never named or counted in an email
+  const profiles = (allProfiles ?? []).filter((p) => !isSensitiveProfile(p.profile_url));
 
   const { count: breachCount } = await supabase
     .from("user_breaches")
@@ -114,9 +112,9 @@ async function sendReportEmail(userId: string, score: number, scanKey: string): 
     userId,
     firstName,
     score: score ?? 0,
-    totalProfiles: totalProfiles ?? 0,
+    totalProfiles: profiles.length,
     breachCount: breachCount ?? 0,
-    topSites: (profiles ?? []).map((p) => ({
+    topSites: profiles.slice(0, 3).map((p) => ({
       siteName: p.site_name,
       category: categorizeSite(p.site_name),
     })),

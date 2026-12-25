@@ -13,6 +13,7 @@
 import PDFDocument from "pdfkit";
 import https from "node:https";
 import http  from "node:http";
+import { isSensitiveProfile } from "./sensitive-sites.js";
 import supabase from "./supabase.js";
 
 // ── Logo fetcher ──────────────────────────────────────────────────────────────
@@ -170,7 +171,8 @@ export async function fetchReportData(userId: string): Promise<ReportData> {
     .eq("is_teaser", false)
     .order("risk_level", { ascending: false });
 
-  const shadowProfiles: ShadowProfile[] = (profileRows ?? []).map((r: any) => ({
+  // Adult and dating matches are left out: this PDF gets shared, and the match may be someone else
+  const shadowProfiles: ShadowProfile[] = (profileRows ?? []).filter((r: any) => !isSensitiveProfile(r.profile_url)).map((r: any) => ({
     site_name:        r.site_name,
     profile_url:      r.profile_url,
     risk_level:       r.risk_level ?? 1,
@@ -611,7 +613,7 @@ function renderCoverPage(
 
   const grade     = scoreToGrade(data.securityScore);
   const gColor    = gradeColor(grade);
-  const totalAcc  = data.inboxAccounts.length + data.shadowProfiles.length;
+  const totalAcc  = data.inboxAccounts.length;
   const totalAss  = data.recoverableAssets.reduce((s, a) => s + a.amount, 0);
   const CARD_W    = (CONTENT_W - 24) / 3;
 
@@ -649,7 +651,7 @@ function renderExecutiveSummary(
   // ── Stat cards row ──
   const grade     = scoreToGrade(data.securityScore);
   const gColor    = gradeColor(grade);
-  const totalAcc  = data.inboxAccounts.length + data.shadowProfiles.length;
+  const totalAcc  = data.inboxAccounts.length;
   const totalAss  = data.recoverableAssets.reduce((s, a) => s + a.amount, 0);
   const CARD_W    = (CONTENT_W - 24) / 4;
   const CARD_H    = 76;
@@ -707,8 +709,8 @@ function renderExecutiveSummary(
   const narrative =
     `This report covers ${data.inboxAccounts.length} verified inbox account(s) discovered across ` +
     `${data.connectedEmails.length} connected email provider(s), ` +
-    `${data.shadowProfiles.length} shadow-web profile(s) discovered via open-source intelligence scans ` +
-    `across 3,000+ platforms, and ${data.breaches.length} known data breach event(s) linked to your ` +
+    `${data.shadowProfiles.length} public profile(s) that use your usernames (possible matches: someone else ` +
+    `can have the same username), and ${data.breaches.length} known data breach event(s) linked to your ` +
     `identity. Review each section for full details and recommended actions.`;
 
   doc.roundedRect(MARGIN, y, CONTENT_W, 58, 4).fill(OFF_WHITE);
@@ -819,8 +821,8 @@ function renderShadowWeb(
 ): void {
   const profiles = data.shadowProfiles;
   let pageNum = startPage;
-  let y = newPage(doc, "03", "Shadow Web Scan",
-    `${profiles.length} profiles found via OSINT across 3,000+ sites`, logo);
+  let y = newPage(doc, "03", "Public Profiles",
+    `${profiles.length} possible matches: same username, not proof the account is yours`, logo);
 
   const C1 = { label: "Site Name",     x: MARGIN,       w: 145 };
   const C2 = { label: "Profile URL",   x: MARGIN + 145, w: 210 };
@@ -852,7 +854,7 @@ function renderShadowWeb(
     if (y > PAGE_HEIGHT - 76) {
       drawFooter(doc, pageNum, totalPages, data.generatedAt, logo);
       pageNum++;
-      y = newPage(doc, "03", "Shadow Web Scan", "continued", logo);
+      y = newPage(doc, "03", "Public Profiles", "continued", logo);
       y = tableHeader(doc, y, COLS);
     }
 
@@ -972,7 +974,7 @@ function renderDeletionRoadmap(
   const highRisk = data.shadowProfiles.filter((p) => p.risk_level >= 3);
   let pageNum = startPage;
   let y = newPage(doc, "05", "Deletion Roadmap",
-    `${highRisk.length} high-priority ghost accounts recommended for removal`, logo);
+    `${highRisk.length} higher-risk possible matches to check, and remove if they're yours`, logo);
 
   const C1 = { label: "Site Name",     x: MARGIN,       w: 148 };
   const C2 = { label: "Risk",          x: MARGIN + 148, w: 70  };
