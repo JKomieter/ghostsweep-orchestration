@@ -10,6 +10,7 @@
  *   then: link breaches → found_count → completed
  */
 import supabase from "./supabase.js";
+import { trackScan } from "./stale-scans.js";
 import { executeMaigretScan, extractEmailPrefix, type MaigretScanOptions } from "./scanner.js";
 import { getScanOptions } from "./plans.js";
 import {
@@ -149,14 +150,18 @@ async function processSelector(
  * selector failed; otherwise it is "completed" with whatever was found.
  * Never throws for selector errors; reports them through `onSelectorError`.
  */
-export async function runUserScan(
-  userId: string,
-  selectors: UserSelector[],
-  opts: {
-    scanId?: string | undefined;
-    onSelectorError?: ((selector: UserSelector, err: unknown) => void) | undefined;
-  } = {}
-): Promise<ScanOutcome> {
+export function runUserScan(userId: string, selectors: UserSelector[], opts: UserScanOptions = {}): Promise<ScanOutcome> {
+  return trackScan(opts.scanId, () => scanSelectors(userId, selectors, opts));
+}
+
+interface UserScanOptions {
+  scanId?: string | undefined;
+  onSelectorError?: ((selector: UserSelector, err: unknown) => void) | undefined;
+  /** Checked before each selector: true finishes the scan with what it has so far */
+  stopEarly?: (() => boolean) | undefined;
+}
+
+async function scanSelectors(userId: string, selectors: UserSelector[], opts: UserScanOptions): Promise<ScanOutcome> {
   const { scanId } = opts;
   if (scanId) await markScanStarted(scanId);
 
@@ -164,7 +169,10 @@ export async function runUserScan(
   let succeeded = 0;
   let lastError: unknown;
 
+  let attempted = 0;
   for (const [index, selector] of selectors.entries()) {
+    if (index > 0 && opts.stopEarly?.()) break;
+    attempted++;
     try {
       await processSelector(selector, identity, scanOptions, scanId, {
         index,
@@ -178,7 +186,7 @@ export async function runUserScan(
     }
   }
 
-  const failed = selectors.length - succeeded;
+  const failed = attempted - succeeded;
 
   if (succeeded === 0 && selectors.length > 0) {
     if (scanId) await markScanFailed(scanId, scanFailureMessage(lastError));

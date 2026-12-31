@@ -29,6 +29,7 @@ RUN npm ci --omit=dev
 
 # Copy compiled JS from builder
 COPY --from=builder /app/dist ./dist
+COPY scripts ./scripts
 
 # Create reports directory for Maigret output
 RUN mkdir -p /app/reports

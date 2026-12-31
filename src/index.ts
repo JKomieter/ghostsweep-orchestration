@@ -14,6 +14,7 @@ import { loadPrivacyScore } from "./privacy-score.js";
 import { countReportBreaches } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import { createTeaserScan, runTeaserScan } from "./teaser.js";
+import { failActiveScans, failStaleScans } from "./stale-scans.js";
 import {
   generateAndUploadReport,
   readReportGeneratedAt,
@@ -539,6 +540,15 @@ app.post("/api/report/:userId", requireAuth, async (req: Request, res: Response)
 
 // Sentry error handler — must be registered after all routes
 Sentry.setupExpressErrorHandler(app);
+
+// Scans that died with an earlier process, or in the weekly job, are closed so their users can scan again
+void failStaleScans();
+setInterval(() => void failStaleScans(), 60 * 60 * 1000).unref();
+
+// A deploy stops this process: tell people whose scan was running, rather than leaving it on "scanning"
+process.once("SIGTERM", () => {
+  void failActiveScans().finally(() => process.exit(0));
+});
 
 app.listen(PORT, () => {
   console.log(`[server] Listening on port ${PORT}`);
