@@ -2,16 +2,19 @@ name: Weekly Identity Scan
 
 on:
   schedule:
-    # Every Monday at 6:00 AM UTC
-    - cron: "0 6 * * 1"
+    # Three times a week at 6:00 AM UTC. Each run takes the Pro users who have waited longest and are due,
+    # so everyone is re-scanned about once a week without one very long job.
+    - cron: "0 6 * * 1,3,5"
   workflow_dispatch: # Allow manual trigger from GitHub UI
 
 jobs:
   scan-all:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Longer than SCAN_BUDGET_MINUTES plus one last deep check, so a scan is never cut off
+    timeout-minutes: 100
 
     env:
+      SCAN_BUDGET_MINUTES: "60"
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}

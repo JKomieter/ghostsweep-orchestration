@@ -7,6 +7,7 @@
  * is_teaser = true, and emails the result when done.
  */
 import supabase from "./supabase.js";
+import { trackScan } from "./stale-scans.js";
 import { executeMaigretScan } from "./scanner.js";
 import { buildIdentity, verifyProfiles } from "./verification.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
@@ -63,11 +64,11 @@ export async function createTeaserScan(
  *  5. Mark scan as completed
  *  6. Email the teaser report to the lead
  */
-export async function runTeaserScan(
-  scanId: string,
-  username: string,
-  email?: string
-): Promise<void> {
+export function runTeaserScan(scanId: string, username: string, email?: string): Promise<void> {
+  return trackScan(scanId, () => teaserScan(scanId, username, email));
+}
+
+async function teaserScan(scanId: string, username: string, email?: string): Promise<void> {
   try {
     // ── 1. Run Maigret (top 500 sites) ────────────────────────────
     await updateTeaserProgress(scanId, 10, "scanning", `Scanning the top ${TEASER_TOP_SITES} sites…`);

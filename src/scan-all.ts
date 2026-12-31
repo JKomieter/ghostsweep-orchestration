@@ -1,10 +1,12 @@
 /**
- * CLI script: Weekly Maigret OSINT scan for ALL users with username/email selectors.
- * Intended to be called by GitHub Actions on a weekly schedule.
- * Phone selectors are skipped — Maigret only searches usernames.
+ * CLI script: the weekly Maigret re-scan for Pro users, run by GitHub Actions (.github/workflows/weekly-scan.yml).
+ * Phone selectors are skipped: Maigret only searches usernames.
  *
  * Usage:
  *   npx tsx src/scan-all.ts
+ *
+ * Stops starting new work after SCAN_BUDGET_MINUTES, well before the job's own limit, so no scan is cut off
+ * halfway. Whoever is left has waited longest, so the next run starts with them (weekly-queue.ts).
  *
  * Sends no email: new public profiles reach users in the weekly digest (ghostsweep-api
  * scripts/weekly-digest.ts), which runs after this.
@@ -13,161 +15,61 @@ import { config } from "dotenv";
 config();
 
 import supabase from "./supabase.js";
-import { executeMaigretScan, ensureReportsDir, extractEmailPrefix, type MaigretScanOptions } from "./scanner.js";
-import { getScanOptions } from "./plans.js";
-import { maigretStepMessage } from "./pipeline.js";
-import { mapClaimedProfiles, upsertShadowProfiles, updateSelectorTimestamp } from "./ingestion.js";
-import { verifyProfiles, buildIdentity } from "./verification.js";
-import { markScanStarted, updateScanStep, markScanFailed, updateScanFoundCount } from "./scan-progress.js";
+import { ensureReportsDir } from "./scanner.js";
+import { createScanRow, runUserScan } from "./pipeline.js";
+import { failStaleScans } from "./stale-scans.js";
+import { buildWeeklyQueue, weeklyUsers, type QueueSelector, type SubscriptionRow } from "./weekly-queue.js";
 
+const BUDGET_MS = Number(process.env.SCAN_BUDGET_MINUTES ?? 60) * 60 * 1000;
 
-interface UserSelector {
-  id: string;
-  user_id: string;
-  selector_type: string;
-  selector_value: string;
-}
-
-/** Cached user identity to avoid refetching for every selector of the same user. */
-let cachedIdentityUserId = "";
-let cachedIdentity = buildIdentity("");
-
-async function getIdentity(userId: string): Promise<ReturnType<typeof buildIdentity>> {
-  if (cachedIdentityUserId === userId) return cachedIdentity;
-
-  const { data: authUser } = await supabase.auth.admin.getUserById(userId);
-  const email = authUser?.user?.email;
-  const meta = authUser?.user?.user_metadata;
-  const prefix = email ? email.split("@")[0]! : "";
-  cachedIdentity = buildIdentity(prefix, email, meta);
-  cachedIdentityUserId = userId;
-  return cachedIdentity;
-}
-
-async function processSelector(
-  selector: UserSelector,
-  scanOptions: MaigretScanOptions,
-  scanId?: string
-): Promise<void> {
-  const { id: selectorId, user_id: userId, selector_type: selectorType, selector_value: value } = selector;
-
-  console.log(`  [scan] Processing ${selectorType}: "${value}"`);
-
-  const identity = await getIdentity(userId);
-
-  // Maigret searches by username; for emails we search the local part.
-  const username = selectorType === "email" ? extractEmailPrefix(value) : value;
-
-  if (scanId) await updateScanStep(scanId, "maigret_scan", undefined, maigretStepMessage(scanOptions));
-  const results = await executeMaigretScan(username, scanOptions);
-  if (scanId) await updateScanStep(scanId, "verification");
-  const verified = await verifyProfiles(results, identity, username);
-  const records = mapClaimedProfiles(userId, verified, scanId, selectorId);
-  if (scanId) await updateScanStep(scanId, "ingestion");
-  await upsertShadowProfiles(records);
-
-  await updateSelectorTimestamp(selectorId);
-  console.log(`  [scan] ✅ Done "${value}" — ${records.length} verified profile(s)`);
+/** Every row, a page at a time (PostgREST caps responses at 1000). */
+async function loadAll<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) throw new Error(error.message);
+    const batch = (data ?? []) as T[];
+    rows.push(...batch);
+    if (batch.length < 1000) return rows;
+  }
 }
 
 async function scanAll(): Promise<void> {
-  console.log(`\n${"=".repeat(60)}`);
-  console.log(`[scan-all] Weekly scan starting...`);
-  console.log(`${"=".repeat(60)}\n`);
+  const startedAt = Date.now();
+  const outOfTime = () => Date.now() - startedAt > BUDGET_MS;
 
+  await failStaleScans();
   await ensureReportsDir();
 
-  // Get all distinct user IDs with selectors (paged — PostgREST caps responses at 1000 rows)
-  const rows: Array<{ user_id: string }> = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase
-      .from("user_selectors")
-      .select("user_id")
-      .neq("selector_type", "phone")
-      .order("id")
-      .range(from, from + 999);
+  const [subscriptions, selectors] = await Promise.all([
+    loadAll<SubscriptionRow>((from, to) =>
+      supabase.from("user_subscriptions").select("user_id, current_plan, renews_at").in("current_plan", ["pro", "sentinel"]).order("id").range(from, to)
+    ),
+    loadAll<QueueSelector>((from, to) =>
+      supabase.from("user_selectors").select("id, user_id, selector_type, selector_value, last_scanned_at").neq("selector_type", "phone").order("id").range(from, to)
+    ),
+  ]);
 
-    if (error) {
-      console.error("[scan-all] Failed to fetch users:", error.message);
-      process.exit(1);
-    }
-    rows.push(...(data ?? []));
-    if (!data || data.length < 1000) break;
-  }
+  const queue = buildWeeklyQueue(selectors, weeklyUsers(subscriptions));
+  console.log(`[scan-all] ${queue.length} Pro user(s) are due a re-scan.`);
 
-  const userIds = [...new Set(rows.map((r) => r.user_id))];
-
-  if (userIds.length === 0) {
-    console.log("[scan-all] No users with selectors. Nothing to do.");
-    return;
-  }
-
-  console.log(`[scan-all] Found ${userIds.length} user(s) to scan.\n`);
-
-  let processed = 0;
+  let users = 0;
   let failed = 0;
-
-  for (const uid of userIds) {
-    console.log(`\n── User ${uid} ──`);
-
-    const { data: selectors } = await supabase
-      .from("user_selectors")
-      .select("id, user_id, selector_type, selector_value")
-      .eq("user_id", uid)
-      .neq("selector_type", "phone")
-      .order("last_scanned_at", { ascending: true, nullsFirst: true });
-
-    if (!selectors || selectors.length === 0) {
-      console.log("  No selectors, skipping.");
-      continue;
+  const worker = async () => {
+    while (!outOfTime()) {
+      const next = queue[users];
+      if (!next) return;
+      users++;
+      const scanId = await createScanRow(next.userId);
+      const outcome = await runUserScan(next.userId, next.selectors, { scanId, stopEarly: outOfTime });
+      failed += outcome.failed;
     }
+  };
+  // Two at a time: as many deep checks as scanner.ts lets run at once
+  await Promise.all([worker(), worker()]);
 
-    // Create a shadow_scans record for this weekly scan run
-    let scanId: string | undefined;
-    try {
-      const { data: scanRow } = await supabase
-        .from("shadow_scans")
-        .insert({ user_id: uid, status: "starting" })
-        .select("id")
-        .single();
-      scanId = scanRow?.id;
-    } catch (e) {
-      console.warn("  [scan-all] Could not create shadow_scans row:", e);
-    }
-
-    if (scanId) await markScanStarted(scanId);
-
-    // Paid plans get the full all-sites scan
-    const scanOptions = await getScanOptions(uid);
-
-    for (const selector of selectors as UserSelector[]) {
-      try {
-        await processSelector(selector, scanOptions, scanId);
-      } catch (err) {
-        console.error(`  [scan-all] Error for "${selector.selector_value}":`, err);
-        failed++;
-      }
-    }
-
-    // Persist found_count and mark complete
-    if (scanId) {
-      const { count: totalProfiles } = await supabase
-        .from("shadow_profiles")
-        .select("*", { count: "exact", head: true })
-        .eq("user_id", uid);
-
-      await updateScanFoundCount(scanId, totalProfiles ?? 0);
-      await updateScanStep(scanId, "completed");
-    }
-
-    processed++;
-  }
-
-  console.log(`\n${"=".repeat(60)}`);
-  console.log(`[scan-all] ✅ Weekly scan complete.`);
-  console.log(`  Users processed: ${processed}`);
-  console.log(`  Errors:          ${failed}`);
-  console.log(`${"=".repeat(60)}\n`);
+  console.log(`[scan-all] Scanned ${users} of ${queue.length} user(s), ${failed} selector error(s).`);
+  if (users < queue.length) console.log("[scan-all] Out of time. The next run starts with the rest.");
 }
 
 scanAll()

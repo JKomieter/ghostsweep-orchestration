@@ -4,6 +4,8 @@ import path from "node:path";
 import { createSlots } from "./scan-slots.js";
 
 const REPORTS_DIR = path.resolve(process.cwd(), "reports");
+/** Maigret, started so that a full scan takes minutes rather than half an hour. Needs the Python it's installed in first on PATH. */
+const MAIGRET_SCRIPT = path.resolve(process.cwd(), "scripts/maigret_fast.py");
 /** Top-500 scans finish well inside this. */
 const MAIGRET_TIMEOUT_MS = 5 * 60 * 1000;
 /** Full (-a, 3,000+ sites) scans take much longer. */
@@ -77,10 +79,10 @@ export function normalizeUsername(username: string): string {
 
 let maigretAvailable: Promise<boolean> | undefined;
 
-/** Whether `maigret` is on PATH. Checked once per process. */
+/** Whether Maigret is installed for the `python3` on PATH. Checked once per process. */
 function hasDirectMaigret(): Promise<boolean> {
   maigretAvailable ??= new Promise((resolve) => {
-    execFile("maigret", ["--version"], (error) => resolve(!error));
+    execFile("python3", [MAIGRET_SCRIPT, "--version"], (error) => resolve(!error));
   });
   return maigretAvailable;
 }
@@ -107,7 +109,7 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<void> {
 /**
  * Execute a Maigret OSINT scan for a given username.
  *
- * Runs `maigret` directly if it is on PATH (Fly.io, CI), otherwise falls back
+ * Runs Maigret directly if it is installed (our server, CI), otherwise falls back
  * to the soxoj/maigret Docker image (local dev). Arguments are passed without a
  * shell, and every run writes into its own temp directory so concurrent scans
  * of the same username never read each other's report. The directory is
@@ -150,8 +152,8 @@ async function runMaigret(username: string, options: MaigretScanOptions): Promis
     console.log(`[scanner] Running Maigret for "${sanitized}" (${scope}, ${useDirect ? "direct" : "Docker"})...`);
 
     if (useDirect) {
-      await run("maigret", [
-        sanitized, ...BASE_ARGS, "--folderoutput", outDir, ...scopeArgs,
+      await run("python3", [
+        MAIGRET_SCRIPT, sanitized, ...BASE_ARGS, "--folderoutput", outDir, ...scopeArgs,
       ], timeoutMs);
     } else {
       await run("docker", [
