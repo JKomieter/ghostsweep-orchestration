@@ -36,5 +36,7 @@ RUN mkdir -p /app/reports
 
 EXPOSE 8080
 ENV PORT=8080
+# The nightly part of the weekly Pro re-scan. To stop it, set WEEKLY_RESCAN=off in .env and restart.
+ENV WEEKLY_RESCAN=on
 
 CMD ["node", "--import", "./dist/instrumentation.js", "dist/index.js"]

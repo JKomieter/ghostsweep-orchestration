@@ -157,6 +157,8 @@ export function runUserScan(userId: string, selectors: UserSelector[], opts: Use
 interface UserScanOptions {
   scanId?: string | undefined;
   onSelectorError?: ((selector: UserSelector, err: unknown) => void) | undefined;
+  /** A scan the user isn't waiting for (weekly-rescan.ts) */
+  background?: boolean | undefined;
   /** Checked before each selector: true finishes the scan with what it has so far */
   stopEarly?: (() => boolean) | undefined;
 }
@@ -165,7 +167,8 @@ async function scanSelectors(userId: string, selectors: UserSelector[], opts: Us
   const { scanId } = opts;
   if (scanId) await markScanStarted(scanId);
 
-  const [identity, scanOptions] = await Promise.all([loadIdentity(userId), getScanOptions(userId)]);
+  const [identity, planOptions] = await Promise.all([loadIdentity(userId), getScanOptions(userId)]);
+  const scanOptions = opts.background ? { ...planOptions, background: true } : planOptions;
   let succeeded = 0;
   let lastError: unknown;
 

@@ -2,12 +2,13 @@
 
 The scan backend for [GhostSweep](https://ghostsweep.com). It finds where a person's usernames show up across popular public websites (Maigret's top 500 by default) using [Maigret](https://github.com/soxoj/maigret), filters out false matches, stores the results in Supabase, and emails the user a report.
 
-It runs in two places:
+Where it runs:
 
 | Where | What runs | Entry point |
 |---|---|---|
 | **Fly.io** (`ghostsweep-orchestration`) | Express API: on-demand scans, free teaser scans, new-user webhook, PDF reports | `src/index.ts` |
-| **GitHub Actions** (every Monday 06:00 UTC) | Weekly Maigret scan of every user (no email) | `src/scan-all.ts` |
+| Same server, 03:00 to 08:00 UTC | Weekly Maigret re-scan of Pro users, one username at a time (no email). Off unless `WEEKLY_RESCAN=on` | `src/weekly-rescan.ts` |
+| **GitHub Actions** (by hand only) | Backup for the weekly re-scan | `src/scan-all.ts` |
 
 ## How a scan works
 
@@ -60,6 +61,7 @@ npm run dev            # API on http://localhost:8080 with reload
 | `EMAIL_UNSUBSCRIBE_SECRET` | Signs unsubscribe links; same value as the frontend and ghostsweep-api. Non-essential email isn't sent without it |
 | `EMAIL_TRANSPORT` | `log` to log emails instead of sending them |
 | `PORT` | API port (default `8080`) |
+| `WEEKLY_RESCAN` | `on` runs the nightly re-scan (set in the Dockerfile). Leave unset locally |
 | `NODE_ENV` | Reported to Sentry as the environment |
 
 > ⚠️ Every script talks to the **production** Supabase project defined in `.env`. There is no separate dev database, so local scans write real rows and can email real users.
@@ -70,7 +72,7 @@ npm run dev            # API on http://localhost:8080 with reload
 |---|---|
 | `npm run dev` | Run the API with auto-reload (nodemon + tsx) |
 | `npm run build` | Compile TypeScript to `dist/` |
-| `npm run scan:all` | Weekly scan for **all** users. Sends no email: new findings reach users in the weekly digest (ghostsweep-api `scripts/weekly-digest.ts`) |
+| `npm run scan:all` | Backup weekly re-scan for Pro users. Sends no email: new findings reach users in the weekly digest (ghostsweep-api `scripts/weekly-digest.ts`) |
 | `EMAIL_TRANSPORT=log npx tsx src/test-scan.ts <user_id>` | Run the full on-demand pipeline for one user; the scan report email is only logged |
 | `npm test` | Email gate tests, including a check that nothing but `src/email-gate.ts` talks to Resend |
 

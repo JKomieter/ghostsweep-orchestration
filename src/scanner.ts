@@ -18,6 +18,10 @@ const MAX_USERNAME_LENGTH = 100;
  */
 const anyScanSlot = createSlots(3);
 const fullScanSlot = createSlots(2);
+let userScans = 0;
+
+/** Scans users are waiting for, running or queued. */
+export const userScansRunning = () => userScans;
 
 /**
  * Ensure the ./reports directory exists. Each scan writes into its own
@@ -57,6 +61,8 @@ export interface MaigretScanOptions {
   topSites?: number;
   /** Check every site in Maigret's database (3,000+). Much slower. */
   allSites?: boolean;
+  /** Not a scan the user is waiting for: lowest CPU priority, and it takes no slot from those that are. */
+  background?: boolean;
 }
 
 /**
@@ -119,8 +125,14 @@ export async function executeMaigretScan(
   username: string,
   options: MaigretScanOptions = {}
 ): Promise<MaigretSiteResult[]> {
+  if (options.background) return runMaigret(username, options);
   const scan = () => anyScanSlot(() => runMaigret(username, options));
-  return options.allSites ? fullScanSlot(scan) : scan();
+  userScans++;
+  try {
+    return await (options.allSites ? fullScanSlot(scan) : scan());
+  } finally {
+    userScans--;
+  }
 }
 
 /**
@@ -152,9 +164,9 @@ async function runMaigret(username: string, options: MaigretScanOptions): Promis
     console.log(`[scanner] Running Maigret for "${sanitized}" (${scope}, ${useDirect ? "direct" : "Docker"})...`);
 
     if (useDirect) {
-      await run("python3", [
-        MAIGRET_SCRIPT, sanitized, ...BASE_ARGS, "--folderoutput", outDir, ...scopeArgs,
-      ], timeoutMs);
+      const args = [MAIGRET_SCRIPT, sanitized, ...BASE_ARGS, "--folderoutput", outDir, ...scopeArgs];
+      if (options.background) await run("nice", ["-n", "19", "python3", ...args], timeoutMs);
+      else await run("python3", args, timeoutMs);
     } else {
       await run("docker", [
         "run", "--rm", "-v", `${outDir}:/app/reports`, "soxoj/maigret:latest",
