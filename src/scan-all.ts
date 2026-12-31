@@ -43,7 +43,8 @@ async function scanAll(): Promise<void> {
 
   const [subscriptions, selectors] = await Promise.all([
     loadAll<SubscriptionRow>((from, to) =>
-      supabase.from("user_subscriptions").select("user_id, current_plan, renews_at").in("current_plan", ["pro", "sentinel"]).order("id").range(from, to)
+      // Pro Annual is stored as "pro" too: the database's plan type has no "sentinel", and asking for it is an error
+      supabase.from("user_subscriptions").select("user_id, current_plan, renews_at").eq("current_plan", "pro").order("id").range(from, to)
     ),
     loadAll<QueueSelector>((from, to) =>
       supabase.from("user_selectors").select("id, user_id, selector_type, selector_value, last_scanned_at").neq("selector_type", "phone").order("id").range(from, to)
