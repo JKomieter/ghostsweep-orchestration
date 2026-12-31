@@ -95,3 +95,10 @@ test("Maigret loads the certificate list once, on the server and in the weekly j
   assert.match(scanner, /run\("python3", \[\s*MAIGRET_SCRIPT, sanitized/);
   assert.match(docker, /COPY scripts \.\/scripts/);
 });
+
+test("the weekly job only asks the database for plans it knows", async () => {
+  // The plan column is an enum of free, buster and pro. Any other value makes the query, and the job, fail.
+  const src = await read("src/scan-all.ts");
+  assert.match(src, /\.eq\("current_plan", "pro"\)/);
+  assert.doesNotMatch(src, /\.in\("current_plan"/);
+});
