@@ -74,7 +74,7 @@ export async function linkBreaches(userId: string): Promise<number> {
 
   // 3. Match shadow profiles to breaches by domain
   const links: Array<{
-    shadow_profile_id: number;
+    shadow_profile_id: string;
     breach_id: string;
     user_id: string;
   }> = [];
@@ -85,7 +85,7 @@ export async function linkBreaches(userId: string): Promise<number> {
     if (matched) {
       for (const m of matched) {
         links.push({
-          shadow_profile_id: profile.id as number,
+          shadow_profile_id: profile.id as string,
           breach_id: m.breach_id,
           user_id: userId,
         });
@@ -98,16 +98,34 @@ export async function linkBreaches(userId: string): Promise<number> {
     return 0;
   }
 
-  // 4. Upsert breach links to avoid duplicates
-  const { error: insertErr } = await supabase
+  // 4. Insert only the new links. The table has no unique rule on (shadow_profile_id, breach_id), so an
+  // upsert on that pair is refused.
+  const { data: existing, error: existingErr } = await supabase
     .from("shadow_profile_breaches")
-    .upsert(links, { onConflict: "shadow_profile_id, breach_id" });
+    .select("shadow_profile_id, breach_id")
+    .eq("user_id", userId);
+
+  if (existingErr) {
+    console.error("[scoring] Error fetching breach links:", existingErr.message);
+    throw existingErr;
+  }
+
+  const linkKey = (l: { shadow_profile_id: unknown; breach_id: unknown }) => `${l.shadow_profile_id}|${l.breach_id}`;
+  const known = new Set((existing ?? []).map(linkKey));
+  const newLinks = links.filter((l) => !known.has(linkKey(l)));
+
+  if (newLinks.length === 0) {
+    console.log("[scoring] All breach-profile matches are already linked.");
+    return 0;
+  }
+
+  const { error: insertErr } = await supabase.from("shadow_profile_breaches").insert(newLinks);
 
   if (insertErr) {
     console.error("[scoring] Error inserting breach links:", insertErr.message);
     throw insertErr;
   }
 
-  console.log(`[scoring] Linked ${links.length} breach-profile matches.`);
-  return links.length;
+  console.log(`[scoring] Linked ${newLinks.length} breach-profile matches.`);
+  return newLinks.length;
 }

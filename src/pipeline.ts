@@ -149,9 +149,18 @@ async function processSelector(
  * Each selector fails independently. The scan is marked "failed" only if every
  * selector failed; otherwise it is "completed" with whatever was found.
  * Never throws for selector errors; reports them through `onSelectorError`.
+ * Any other error marks the scan "failed" before it is thrown: the user can't start a new scan while one is
+ * unfinished.
  */
 export function runUserScan(userId: string, selectors: UserSelector[], opts: UserScanOptions = {}): Promise<ScanOutcome> {
-  return trackScan(opts.scanId, () => scanSelectors(userId, selectors, opts));
+  return trackScan(opts.scanId, async () => {
+    try {
+      return await scanSelectors(userId, selectors, opts);
+    } catch (err) {
+      if (opts.scanId) await markScanFailed(opts.scanId, scanFailureMessage(err));
+      throw err;
+    }
+  });
 }
 
 interface UserScanOptions {
