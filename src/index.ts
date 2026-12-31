@@ -15,6 +15,7 @@ import { countReportBreaches } from "./report-breaches.js";
 import { isSensitiveProfile } from "./sensitive-sites.js";
 import { createTeaserScan, runTeaserScan } from "./teaser.js";
 import { failActiveScans, failStaleScans } from "./stale-scans.js";
+import { startWeeklyRescan } from "./weekly-rescan.js";
 import {
   generateAndUploadReport,
   readReportGeneratedAt,
@@ -544,6 +545,8 @@ Sentry.setupExpressErrorHandler(app);
 // Scans that died with an earlier process, or in the weekly job, are closed so their users can scan again
 void failStaleScans();
 setInterval(() => void failStaleScans(), 60 * 60 * 1000).unref();
+
+startWeeklyRescan();
 
 // A deploy stops this process: tell people whose scan was running, rather than leaving it on "scanning"
 process.once("SIGTERM", () => {

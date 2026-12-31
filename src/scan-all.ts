@@ -1,5 +1,6 @@
 /**
- * CLI script: the weekly Maigret re-scan for Pro users, run by GitHub Actions (.github/workflows/weekly-scan.yml).
+ * CLI script: the weekly Maigret re-scan for Pro users, started by hand (.github/workflows/weekly-scan.yml).
+ * The server normally does this itself, a little each night (weekly-rescan.ts). This is the backup.
  * Phone selectors are skipped: Maigret only searches usernames.
  *
  * Usage:
@@ -14,25 +15,12 @@
 import { config } from "dotenv";
 config();
 
-import supabase from "./supabase.js";
 import { ensureReportsDir } from "./scanner.js";
 import { createScanRow, runUserScan } from "./pipeline.js";
 import { failStaleScans } from "./stale-scans.js";
-import { buildWeeklyQueue, weeklyUsers, type QueueSelector, type SubscriptionRow } from "./weekly-queue.js";
+import { loadWeeklyQueue } from "./weekly-rescan.js";
 
 const BUDGET_MS = Number(process.env.SCAN_BUDGET_MINUTES ?? 60) * 60 * 1000;
-
-/** Every row, a page at a time (PostgREST caps responses at 1000). */
-async function loadAll<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
-  const rows: T[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await page(from, from + 999);
-    if (error) throw new Error(error.message);
-    const batch = (data ?? []) as T[];
-    rows.push(...batch);
-    if (batch.length < 1000) return rows;
-  }
-}
 
 async function scanAll(): Promise<void> {
   const startedAt = Date.now();
@@ -41,17 +29,7 @@ async function scanAll(): Promise<void> {
   await failStaleScans();
   await ensureReportsDir();
 
-  const [subscriptions, selectors] = await Promise.all([
-    loadAll<SubscriptionRow>((from, to) =>
-      // Pro Annual is stored as "pro" too: the database's plan type has no "sentinel", and asking for it is an error
-      supabase.from("user_subscriptions").select("user_id, current_plan, renews_at").eq("current_plan", "pro").order("id").range(from, to)
-    ),
-    loadAll<QueueSelector>((from, to) =>
-      supabase.from("user_selectors").select("id, user_id, selector_type, selector_value, last_scanned_at").neq("selector_type", "phone").order("id").range(from, to)
-    ),
-  ]);
-
-  const queue = buildWeeklyQueue(selectors, weeklyUsers(subscriptions));
+  const queue = await loadWeeklyQueue();
   console.log(`[scan-all] ${queue.length} Pro user(s) are due a re-scan.`);
 
   let users = 0;
