@@ -11,7 +11,7 @@ const { runUserScan } = await import("../src/pipeline.ts");
 const USER = "00000000-0000-4000-8000-000000000001";
 type Row = Record<string, unknown>;
 
-/** A small stand-in for the database, with the same rule: no upsert on shadow_profile_breaches. */
+/** A small stand-in for the database, with the rules of shadow_profile_breaches: no upsert, and no default id. */
 async function withDatabase(links: Row[], run: (scanUpdates: Row[]) => Promise<void>, insertFails = false) {
   const real = globalThis.fetch;
   const scanUpdates: Row[] = [];
@@ -39,7 +39,11 @@ async function withDatabase(links: Row[], run: (scanUpdates: Row[]) => Promise<v
       if (url.searchParams.has("on_conflict")) {
         return json({ code: "42P10", message: "there is no unique or exclusion constraint matching the ON CONFLICT specification" }, 400);
       }
-      links.push(...(JSON.parse(String(init?.body)) as Row[]));
+      const rows = JSON.parse(String(init?.body)) as Row[];
+      for (const column of ["id", "user_id", "breach_id"]) {
+        if (rows.some((r) => !r[column])) return json({ code: "23502", message: `null value in column "${column}"` }, 400);
+      }
+      links.push(...rows);
       return json(null, 201);
     }
     if (table === "shadow_scans" && method === "PATCH") scanUpdates.push(JSON.parse(String(init?.body)) as Row);
@@ -68,10 +72,17 @@ test("a scan with a breach match finishes", async () => {
   });
 });
 
+test("a scan still finishes when only the breach links can't be saved", async () => {
+  await withDatabase([], async (updates) => {
+    await runUserScan(USER, [], { scanId: "scan" });
+    assert.equal(updates.at(-1)?.status, "completed");
+  }, true);
+});
+
 test("an unexpected error marks the scan as failed instead of leaving it unfinished", async () => {
   await withDatabase([], async (updates) => {
-    await assert.rejects(runUserScan(USER, [], { scanId: "scan" }));
+    await assert.rejects(runUserScan("not-a-user-id", [], { scanId: "scan" }));
     assert.equal(updates.at(-1)?.status, "failed");
     assert.equal(updates.at(-1)?.message, "Scan failed: something went wrong on our side. Please run it again.");
-  }, true);
+  });
 });
