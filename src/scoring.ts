@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import supabase from "./supabase.js";
 
 /**
@@ -119,7 +120,10 @@ export async function linkBreaches(userId: string): Promise<number> {
     return 0;
   }
 
-  const { error: insertErr } = await supabase.from("shadow_profile_breaches").insert(newLinks);
+  const { error: insertErr } = await supabase.from("shadow_profile_breaches").insert(
+    // The id column has no default
+    newLinks.map((l) => ({ id: randomUUID(), ...l }))
+  );
 
   if (insertErr) {
     console.error("[scoring] Error inserting breach links:", insertErr.message);

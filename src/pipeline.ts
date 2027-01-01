@@ -9,6 +9,7 @@
  *     phone            → breach lookup by phone
  *   then: link breaches → found_count → completed
  */
+import * as Sentry from "@sentry/node";
 import supabase from "./supabase.js";
 import { trackScan } from "./stale-scans.js";
 import { executeMaigretScan, extractEmailPrefix, type MaigretScanOptions } from "./scanner.js";
@@ -206,7 +207,13 @@ async function scanSelectors(userId: string, selectors: UserSelector[], opts: Us
   }
 
   if (scanId) await updateScanStep(scanId, "scoring");
-  await linkBreaches(userId);
+  try {
+    await linkBreaches(userId);
+  } catch (err) {
+    // The profiles are saved and the next scan links them, so this alone doesn't fail the scan
+    Sentry.captureException(err, { tags: { step: "link-breaches" }, extra: { userId, scanId } });
+    console.error(`[pipeline] Breach links failed for user ${userId}:`, err);
+  }
 
   if (scanId) {
     const { count } = await supabase
